@@ -3036,8 +3036,8 @@ static struct new_area new_areas_2[NUM_NEW_AREAS];
 /* Do one full scan of the new space generation. This is not enough to
  * complete the job as new objects may be added to the generation in
  * the process which are not scavenged. */
-static void
-scavenge_newspace_generation_one_scan(generation_index_t generation)
+static inline void
+scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
 {
     page_index_t i;
 
@@ -3101,6 +3101,51 @@ scavenge_newspace_generation_one_scan(generation_index_t generation)
            "/done with one full scan of newspace generation %d\n",
            generation));
 }
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+
+static void *
+gc_thread_fn(void *gen)
+{
+    scavenge_newspace_generation_one_scan_aux(
+        (generation_index_t) (pointer_sized_uint_t) gen);
+    return NULL;
+}
+
+static void
+scavenge_newspace_generation_one_scan(generation_index_t gen)
+{
+    int i;
+    int n_gc_threads = 1;
+    pthread_t th[n_gc_threads];
+
+    for (i = 0; i < n_gc_threads; i++) {
+        if (pthread_create(&th[i], NULL, gc_thread_fn,
+                           (void *) (pointer_sized_uint_t) gen))
+            lose("GC failed to pthread_create().");
+        else
+            FSHOW((stderr, "/created GC thread #%d\n", i));
+    }
+
+    for (i = 0; i < n_gc_threads; i++) {
+        if (pthread_join(th[i], NULL))
+            lose("GC failed to pthread_join().");
+        else
+            FSHOW((stderr, "/joined GC thread #%d\n", i));
+    }
+
+    SHOW("joined all GC threads");
+}
+
+#else
+
+static void
+scavenge_newspace_generation_one_scan(generation_index_t generation)
+{
+    scavenge_newspace_generation_one_scan_aux(generation);
+}
+
+#endif /* LISP_FEATURE_PARALLEL_GC */
 
 /* Do a complete scavenge of the newspace generation. */
 static void
