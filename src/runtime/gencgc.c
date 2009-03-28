@@ -56,6 +56,10 @@
 #include "pthread-lutex.h"
 #endif
 
+extern pthread_mutex_t hammer_lock;
+#define HLOCK pthread_mutex_lock(&hammer_lock);
+#define HUNLOCK pthread_mutex_unlock(&hammer_lock);
+
 /* forward declarations */
 page_index_t  gc_find_freeish_pages(long *restart_page_ptr, long nbytes,
                                     int page_type_flag);
@@ -3033,82 +3037,119 @@ scavenge_generations(generation_index_t from, generation_index_t to)
 static struct new_area new_areas_1[NUM_NEW_AREAS];
 static struct new_area new_areas_2[NUM_NEW_AREAS];
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+int n_gc_threads = 1;
+static __thread int gc_thread_id;
+pthread_mutex_t steal_block_lock = PTHREAD_MUTEX_INITIALIZER;
+#endif
+
+page_index_t current_page;
+
+static inline boolean
+scavengeable_page_p(page_index_t idx, generation_index_t gen)
+{
+    return page_boxed_p(idx)
+        && page_table[idx].bytes_used != 0
+        && page_table[idx].gen == gen
+        && (page_table[idx].write_protected == 0
+            /* (This may be redundant as write_protected is now
+             * cleared before promotion.) */
+            || page_table[idx].dont_move == 1);
+}
+
 /* Do one full scan of the new space generation. This is not enough to
  * complete the job as new objects may be added to the generation in
  * the process which are not scavenged. */
 static inline void
 scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
 {
-    page_index_t i;
-
     FSHOW((stderr,
            "/starting one full scan of newspace generation %d\n",
            generation));
-    for (i = 0; i < last_free_page; i++) {
+
+    for (;;) {
+        page_index_t i, last_page;
+        int all_wp;
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+        pthread_mutex_lock(&steal_block_lock);
+#endif
+        i = current_page;
+
         /* Note that this skips over open regions when it encounters them. */
-        if (page_boxed_p(i)
-            && (page_table[i].bytes_used != 0)
-            && (page_table[i].gen == generation)
-            && ((page_table[i].write_protected == 0)
-                /* (This may be redundant as write_protected is now
-                 * cleared before promotion.) */
-                || (page_table[i].dont_move == 1))) {
-            page_index_t last_page;
-            int all_wp=1;
-
-            /* The scavenge will start at the region_start_offset of
-             * page i.
-             *
-             * We need to find the full extent of this contiguous
-             * block in case objects span pages.
-             *
-             * Now work forward until the end of this contiguous area
-             * is found. A small area is preferred as there is a
-             * better chance of its pages being write-protected. */
-            for (last_page = i; ;last_page++) {
-                /* If all pages are write-protected and movable,
-                 * then no need to scavenge */
-                all_wp=all_wp && page_table[last_page].write_protected &&
-                    !page_table[last_page].dont_move;
-
-                /* Check whether this is the last page in this
-                 * contiguous block */
-                if ((page_table[last_page].bytes_used < PAGE_BYTES)
-                    /* Or it is PAGE_BYTES and is the last in the block */
-                    || (!page_boxed_p(last_page+1))
-                    || (page_table[last_page+1].bytes_used == 0)
-                    || (page_table[last_page+1].gen != generation)
-                    || (page_table[last_page+1].region_start_offset == 0))
-                    break;
+        do {
+            if (++i >= last_free_page) {
+#ifdef LISP_FEATURE_PARALLEL_GC
+                pthread_mutex_unlock(&steal_block_lock);
+#endif
+                FSHOW((stderr,
+                       "/done with one full scan of newspace generation %d\n",
+                       generation));
+                return;
             }
+        } while (!scavengeable_page_p(i, generation));
 
-            /* Do a limited check for write-protected pages.  */
-            if (!all_wp) {
-                long nwords = (((unsigned long)
-                               (page_table[last_page].bytes_used
-                                + npage_bytes(last_page-i)
-                                + page_table[i].region_start_offset))
-                               / N_WORD_BYTES);
-                new_areas_ignore_page = last_page;
+        /* The scavenge will start at the region_start_offset of
+         * page i.
+         *
+         * We need to find the full extent of this contiguous
+         * block in case objects span pages.
+         *
+         * Now work forward until the end of this contiguous area
+         * is found. A small area is preferred as there is a
+         * better chance of its pages being write-protected. */
+        for (last_page = i, all_wp = 1; ;last_page++) {
+            /* If all pages are write-protected and movable,
+             * then no need to scavenge */
+            all_wp=all_wp && page_table[last_page].write_protected &&
+                !page_table[last_page].dont_move;
 
-                scavenge(page_region_start(i), nwords);
+            /* Check whether this is the last page in this
+             * contiguous block */
+            if ((page_table[last_page].bytes_used < PAGE_BYTES)
+                /* Or it is PAGE_BYTES and is the last in the block */
+                || (!page_boxed_p(last_page+1))
+                || (page_table[last_page+1].bytes_used == 0)
+                || (page_table[last_page+1].gen != generation)
+                || (page_table[last_page+1].region_start_offset == 0))
+                break;
+        }
 
-            }
-            i = last_page;
+        current_page = last_page;
+#ifdef LISP_FEATURE_PARALLEL_GC
+        pthread_mutex_unlock(&steal_block_lock);
+#endif
+
+        /* Do a limited check for write-protected pages.  */
+        if (!all_wp) {
+            long nwords = (((unsigned long)
+                            (page_table[last_page].bytes_used
+                             + npage_bytes(last_page-i)
+                             + page_table[i].region_start_offset))
+                           / N_WORD_BYTES);
+
+            new_areas_ignore_page = last_page;
+
+            scavenge(page_region_start(i), nwords);
         }
     }
-    FSHOW((stderr,
-           "/done with one full scan of newspace generation %d\n",
-           generation));
 }
 
 #ifdef LISP_FEATURE_PARALLEL_GC
 
+struct gc_thread_args {
+    generation_index_t generation;
+    int id;
+};
+
 static void *
-gc_thread_fn(void *gen)
+gc_thread_fn(void *argp)
 {
-    scavenge_newspace_generation_one_scan_aux(
-        (generation_index_t) (pointer_sized_uint_t) gen);
+    struct gc_thread_args *args = (struct gc_thread_args *) argp;
+
+    gc_thread_id = args->id;
+    scavenge_newspace_generation_one_scan_aux(args->generation);
+
     return NULL;
 }
 
@@ -3116,22 +3157,26 @@ static void
 scavenge_newspace_generation_one_scan(generation_index_t gen)
 {
     int i;
-    int n_gc_threads = 1;
     pthread_t th[n_gc_threads];
+    struct gc_thread_args args[n_gc_threads];
+
+    current_page = -1;
 
     for (i = 0; i < n_gc_threads; i++) {
-        if (pthread_create(&th[i], NULL, gc_thread_fn,
-                           (void *) (pointer_sized_uint_t) gen))
+        args[i].generation = gen;
+        args[i].id = i;
+
+        if (pthread_create(&th[i], NULL, gc_thread_fn, &args[i]))
             lose("GC failed to pthread_create().");
         else
-            FSHOW((stderr, "/created GC thread #%d\n", i));
+            FSHOW((stderr, "/created GC thread #%d (tid %ld)\n", i, th[i]));
     }
 
     for (i = 0; i < n_gc_threads; i++) {
         if (pthread_join(th[i], NULL))
             lose("GC failed to pthread_join().");
         else
-            FSHOW((stderr, "/joined GC thread #%d\n", i));
+            FSHOW((stderr, "/joined GC thread #%d (tid %ld)\n", i, th[i]));
     }
 
     SHOW("joined all GC threads");
@@ -4374,6 +4419,16 @@ collect_garbage(generation_index_t last_gen)
     static page_index_t high_water_mark = 0;
 
     FSHOW((stderr, "/entering collect_garbage(%d)\n", last_gen));
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+    {
+        pthread_mutexattr_t attr;
+        pthread_mutexattr_init(&attr);
+        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE_NP);
+        pthread_mutex_init(&hammer_lock, &attr);
+        pthread_mutexattr_destroy(&attr);
+    }
+#endif
 
     gc_active_p = 1;
 

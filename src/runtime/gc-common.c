@@ -92,6 +92,12 @@ struct weak_pointer *weak_pointers;
 
 unsigned long bytes_consed_between_gcs = 12*1024*1024;
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+/* temporary */
+pthread_mutex_t hammer_lock = PTHREAD_MUTEX_INITIALIZER;
+#define HLOCK pthread_mutex_lock(&hammer_lock)
+#define HUNLOCK pthread_mutex_unlock(&hammer_lock)
+#endif
 
 /*
  * copying objects
