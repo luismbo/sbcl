@@ -3187,6 +3187,7 @@ scavenge_newspace_generation_one_scan(generation_index_t gen)
 static void
 scavenge_newspace_generation_one_scan(generation_index_t generation)
 {
+    current_page = -1;
     scavenge_newspace_generation_one_scan_aux(generation);
 }
 
