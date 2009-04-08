@@ -92,13 +92,6 @@ struct weak_pointer *weak_pointers;
 
 unsigned long bytes_consed_between_gcs = 12*1024*1024;
 
-#ifdef LISP_FEATURE_PARALLEL_GC
-/* temporary */
-pthread_mutex_t hammer_lock = PTHREAD_MUTEX_INITIALIZER;
-#define HLOCK pthread_mutex_lock(&hammer_lock)
-#define HUNLOCK pthread_mutex_unlock(&hammer_lock)
-#endif
-
 /*
  * copying objects
  */
@@ -128,6 +121,7 @@ gc_general_copy_object(lispobj object, long nwords, int page_type_flag)
 lispobj
 copy_object(lispobj object, long nwords)
 {
+    //FSHOW((stderr, "/copy_object(%lx, %ld)\n", object, nwords));
     return gc_general_copy_object(object, nwords, BOXED_PAGE_FLAG);
 }
 
@@ -148,6 +142,8 @@ scavenge(lispobj *start, long n_words)
     lispobj *end = start + n_words;
     lispobj *object_ptr;
     long n_words_scavenged;
+
+    LOCK(SCAVENGE);
 
     for (object_ptr = start;
          object_ptr < end;
@@ -212,7 +208,11 @@ If you can reproduce this warning, please send a bug report\n\
             n_words_scavenged =
                 (scavtab[widetag_of(object)])(object_ptr, object);
         }
+
     }
+
+    UNLOCK(SCAVENGE);
+
     gc_assert_verbose(object_ptr == end, "Final object pointer %p, start %p, end %p\n",
                       object_ptr, start, end);
 }
@@ -515,6 +515,7 @@ scav_instance_pointer(lispobj *where, lispobj object)
     lispobj copy, *first_pointer;
 
     /* Object is a pointer into from space - not a FP. */
+    //SHOW("about to call trans_boxed() on an intance pointer");
     copy = trans_boxed(object);
 
 #ifdef LISP_FEATURE_GENCGC
@@ -711,6 +712,7 @@ trans_boxed(lispobj object)
     length = HeaderValue(header) + 1;
     length = CEILING(length, 2);
 
+    //SHOW("about to call copy_object in trans_boxed()");
     return copy_object(object, length);
 }
 
@@ -1923,6 +1925,20 @@ void
 gc_init_tables(void)
 {
     unsigned long i;
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+    {
+        pthread_mutexattr_t attr;
+        pthread_mutexattr_init(&attr);
+        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE_NP);
+
+        for (i = 0; i < N_LOCKS; i++)
+            pthread_mutex_init(&hammer_locks[i], &attr);
+
+        pthread_mutexattr_destroy(&attr);
+    }
+#endif
+
 
     /* Set default value in all slots of scavenge table.  FIXME
      * replace this gnarly sizeof with something based on

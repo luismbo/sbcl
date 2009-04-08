@@ -56,9 +56,7 @@
 #include "pthread-lutex.h"
 #endif
 
-extern pthread_mutex_t hammer_lock;
-#define HLOCK pthread_mutex_lock(&hammer_lock);
-#define HUNLOCK pthread_mutex_unlock(&hammer_lock);
+pthread_mutex_t hammer_locks[N_LOCKS];
 
 /* forward declarations */
 page_index_t  gc_find_freeish_pages(long *restart_page_ptr, long nbytes,
@@ -716,6 +714,8 @@ gc_alloc_new_region(long nbytes, int page_type_flag, struct alloc_region *alloc_
     page_index_t i;
     int ret;
 
+    LOCK(PAGE_TABLE);
+
     /*
     FSHOW((stderr,
            "/alloc_new_region for %d bytes from gen %d\n",
@@ -808,6 +808,8 @@ gc_alloc_new_region(long nbytes, int page_type_flag, struct alloc_region *alloc_
             }
         }
     }
+
+    UNLOCK(PAGE_TABLE);
 }
 
 /* If the record_new_objects flag is 2 then all new regions created
@@ -1052,6 +1054,8 @@ gc_alloc_large(long nbytes, int page_type_flag, struct alloc_region *alloc_regio
     page_index_t next_page;
     int ret;
 
+    LOCK(PAGE_TABLE);
+
     ret = thread_mutex_lock(&free_pages_lock);
     gc_assert(ret == 0);
 
@@ -1147,6 +1151,8 @@ gc_alloc_large(long nbytes, int page_type_flag, struct alloc_region *alloc_regio
 #endif
 
     zero_dirty_pages(first_page, last_page);
+
+    UNLOCK(PAGE_TABLE);
 
     return page_address(first_page);
 }
@@ -1301,6 +1307,8 @@ gc_alloc_with_region(long nbytes,int page_type_flag, struct alloc_region *my_reg
     if (nbytes>=large_object_size)
         return gc_alloc_large(nbytes, page_type_flag, my_region);
 
+    LOCK(PAGE_TABLE);
+
     /* Check whether there is room in the current alloc region. */
     new_free_pointer = my_region->free_pointer + nbytes;
 
@@ -1322,6 +1330,8 @@ gc_alloc_with_region(long nbytes,int page_type_flag, struct alloc_region *my_reg
             gc_alloc_new_region(32 /*bytes*/, page_type_flag, my_region);
         }
 
+        UNLOCK(PAGE_TABLE);
+
         return((void *)new_obj);
     }
 
@@ -1330,6 +1340,9 @@ gc_alloc_with_region(long nbytes,int page_type_flag, struct alloc_region *my_reg
 
     gc_alloc_update_page_tables(page_type_flag, my_region);
     gc_alloc_new_region(nbytes, page_type_flag, my_region);
+
+    UNLOCK(PAGE_TABLE);
+
     return gc_alloc_with_region(nbytes, page_type_flag, my_region,0);
 }
 
@@ -3038,9 +3051,9 @@ static struct new_area new_areas_1[NUM_NEW_AREAS];
 static struct new_area new_areas_2[NUM_NEW_AREAS];
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-int n_gc_threads = 1;
+int n_gc_threads = 5;
 static __thread int gc_thread_id;
-pthread_mutex_t steal_block_lock = PTHREAD_MUTEX_INITIALIZER;
+static __thread long pages_scavenged;
 #endif
 
 page_index_t current_page;
@@ -3060,34 +3073,39 @@ scavengeable_page_p(page_index_t idx, generation_index_t gen)
 /* Do one full scan of the new space generation. This is not enough to
  * complete the job as new objects may be added to the generation in
  * the process which are not scavenged. */
-static inline void
+static /*inline*/ void
 scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
 {
     FSHOW((stderr,
            "/starting one full scan of newspace generation %d\n",
            generation));
 
+    pages_scavenged = 0;
+
     for (;;) {
         page_index_t i, last_page;
         int all_wp;
 
-#ifdef LISP_FEATURE_PARALLEL_GC
-        pthread_mutex_lock(&steal_block_lock);
-#endif
+        LOCK(STEAL_BLOCKS);
+        LOCK(PAGE_TABLE);
+
         i = current_page;
 
         /* Note that this skips over open regions when it encounters them. */
         do {
             if (++i >= last_free_page) {
-#ifdef LISP_FEATURE_PARALLEL_GC
-                pthread_mutex_unlock(&steal_block_lock);
-#endif
+
+                UNLOCK(PAGE_TABLE);
+                UNLOCK(STEAL_BLOCKS);
+
                 FSHOW((stderr,
-                       "/done with one full scan of newspace generation %d\n",
-                       generation));
+                       "/done with one full scan of newspace generation %d (%ld pages)\n",
+                       generation, pages_scavenged));
                 return;
             }
         } while (!scavengeable_page_p(i, generation));
+
+
 
         /* The scavenge will start at the region_start_offset of
          * page i.
@@ -3115,13 +3133,15 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
                 break;
         }
 
+
+        pages_scavenged += last_page - i;
         current_page = last_page;
-#ifdef LISP_FEATURE_PARALLEL_GC
-        pthread_mutex_unlock(&steal_block_lock);
-#endif
+
+
 
         /* Do a limited check for write-protected pages.  */
         if (!all_wp) {
+            // lock necessary here?
             long nwords = (((unsigned long)
                             (page_table[last_page].bytes_used
                              + npage_bytes(last_page-i)
@@ -3130,7 +3150,13 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
 
             new_areas_ignore_page = last_page;
 
+            UNLOCK(PAGE_TABLE);
+            UNLOCK(STEAL_BLOCKS);
+
             scavenge(page_region_start(i), nwords);
+        } else {
+            UNLOCK(PAGE_TABLE);
+            UNLOCK(STEAL_BLOCKS);
         }
     }
 }
@@ -4420,16 +4446,6 @@ collect_garbage(generation_index_t last_gen)
     static page_index_t high_water_mark = 0;
 
     FSHOW((stderr, "/entering collect_garbage(%d)\n", last_gen));
-
-#ifdef LISP_FEATURE_PARALLEL_GC
-    {
-        pthread_mutexattr_t attr;
-        pthread_mutexattr_init(&attr);
-        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE_NP);
-        pthread_mutex_init(&hammer_lock, &attr);
-        pthread_mutexattr_destroy(&attr);
-    }
-#endif
 
     gc_active_p = 1;
 

@@ -16,6 +16,24 @@
 #ifndef _GC_INTERNAL_H_
 #define _GC_INTERNAL_H_
 
+// temporary...
+#include "thread.h"
+
+enum {
+    PAGE_TABLE,
+    SCAVENGE,
+    ALLOCATION,
+    STEAL_BLOCKS,
+    COPY_LOCK,
+    N_LOCKS
+};
+
+extern pthread_mutex_t hammer_locks[N_LOCKS];
+
+#define LOCK(x) pthread_mutex_lock(&hammer_locks[x])
+#define UNLOCK(x) pthread_mutex_unlock(&hammer_locks[x])
+
+
 #include <genesis/simple-fun.h>
 
 /* disabling gc assertions made no discernable difference to GC speed,
