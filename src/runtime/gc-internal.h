@@ -36,7 +36,7 @@ extern pthread_mutex_t hammer_locks[N_LOCKS];
 #define LOCK(x) gc_lose_unless(0 == pthread_mutex_lock(&hammer_locks[x]))
 #define UNLOCK(x) gc_lose_unless(0 == pthread_mutex_unlock(&hammer_locks[x]))
 
-void assert_page_lock_is_held(lispobj);
+void gc_assert_page_lock_is_held(lispobj);
 
 #else
 #define gc_assert_page_lock_is_held(obj)

@@ -1054,8 +1054,6 @@ gc_alloc_large(long nbytes, int page_type_flag, struct alloc_region *alloc_regio
     page_index_t next_page;
     int ret;
 
-    //LOCK(PAGE_TABLE);
-
     ret = thread_mutex_lock(&free_pages_lock);
     gc_assert(ret == 0);
 
@@ -1151,8 +1149,6 @@ gc_alloc_large(long nbytes, int page_type_flag, struct alloc_region *alloc_regio
 #endif
 
     zero_dirty_pages(first_page, last_page);
-
-    //UNLOCK(PAGE_TABLE);
 
     return page_address(first_page);
 }
@@ -1566,7 +1562,6 @@ copy_large_unboxed_object(lispobj object, long nwords)
     gc_assert(!forwarding_pointer_p(native_pointer(object)));
     
 #ifdef LISP_FEATURE_PARALLEL_GC
-    LOCK(ALLOCATION);
     gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
 #endif
 
@@ -1659,7 +1654,6 @@ copy_large_unboxed_object(lispobj object, long nwords)
 
 #ifdef LISP_FEATURE_PARALLEL_GC
         gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
-        UNLOCK(ALLOCATION);
 #endif
 
         return(object);
@@ -1667,7 +1661,6 @@ copy_large_unboxed_object(lispobj object, long nwords)
     else {
 #ifdef LISP_FEATURE_PARALLEL_GC
         gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
-        UNLOCK(ALLOCATION);
 #endif
 
         /* Get tag of object. */
