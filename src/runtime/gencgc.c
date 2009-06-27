@@ -56,7 +56,12 @@
 #include "pthread-lutex.h"
 #endif
 
+#ifdef LISP_FEATURE_PARALLEL_GC
 pthread_mutex_t hammer_locks[N_LOCKS];
+int in_parallel_gc = 0;
+#endif
+
+extern inline boolean forwarding_pointer_p(lispobj *);
 
 /* forward declarations */
 page_index_t  gc_find_freeish_pages(long *restart_page_ptr, long nbytes,
@@ -714,8 +719,6 @@ gc_alloc_new_region(long nbytes, int page_type_flag, struct alloc_region *alloc_
     page_index_t i;
     int ret;
 
-    LOCK(ALLOCATION);
-
     /*
     FSHOW((stderr,
            "/alloc_new_region for %d bytes from gen %d\n",
@@ -808,8 +811,6 @@ gc_alloc_new_region(long nbytes, int page_type_flag, struct alloc_region *alloc_
             }
         }
     }
-
-    UNLOCK(ALLOCATION);
 }
 
 /* If the record_new_objects flag is 2 then all new regions created
@@ -921,7 +922,6 @@ gc_alloc_update_page_tables(int page_type_flag, struct alloc_region *alloc_regio
     unsigned long region_size;
     unsigned long byte_cnt;
     int ret;
-
 
     first_page = alloc_region->first_page;
 
@@ -1307,7 +1307,9 @@ gc_alloc_with_region(long nbytes,int page_type_flag, struct alloc_region *my_reg
     if (nbytes>=large_object_size)
         return gc_alloc_large(nbytes, page_type_flag, my_region);
 
+#ifdef LISP_FEATURE_PARALLEL_GC
     LOCK(ALLOCATION);
+#endif
 
     /* Check whether there is room in the current alloc region. */
     new_free_pointer = my_region->free_pointer + nbytes;
@@ -1329,9 +1331,9 @@ gc_alloc_with_region(long nbytes,int page_type_flag, struct alloc_region *my_reg
             /* Set up a new region. */
             gc_alloc_new_region(32 /*bytes*/, page_type_flag, my_region);
         }
-
+#ifdef LISP_FEATURE_PARALLEL_GC
         UNLOCK(ALLOCATION);
-
+#endif
         return((void *)new_obj);
     }
 
@@ -1341,7 +1343,9 @@ gc_alloc_with_region(long nbytes,int page_type_flag, struct alloc_region *my_reg
     gc_alloc_update_page_tables(page_type_flag, my_region);
     gc_alloc_new_region(nbytes, page_type_flag, my_region);
 
+#ifdef LISP_FEATURE_PARALLEL_GC
     UNLOCK(ALLOCATION);
+#endif
 
     return gc_alloc_with_region(nbytes, page_type_flag, my_region,0);
 }
@@ -1394,10 +1398,16 @@ copy_large_object(lispobj object, long nwords)
     lispobj *new;
     page_index_t first_page;
 
+    gc_assert_page_lock_is_held(object);
+    gc_assert(!forwarding_pointer_p(native_pointer(object)));
+
     gc_assert(is_lisp_pointer(object));
     gc_assert(from_space_p(object));
     gc_assert((nwords & 0x01) == 0);
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+    gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
+#endif
 
     /* Check whether it's in a large object region. */
     first_page = find_page_index((void *)object);
@@ -1486,8 +1496,15 @@ copy_large_object(lispobj object, long nwords)
         /* Add the region to the new_areas if requested. */
         add_new_area(first_page,0,nwords*N_WORD_BYTES);
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+        gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
+#endif
+
         return(object);
     } else {
+#ifdef LISP_FEATURE_PARALLEL_GC
+        gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
+#endif
         /* Get tag of object. */
         tag = lowtag_of(object);
 
@@ -1507,6 +1524,9 @@ copy_unboxed_object(lispobj object, long nwords)
 {
     long tag;
     lispobj *new;
+
+    gc_assert_page_lock_is_held(object);
+    gc_assert(!forwarding_pointer_p(native_pointer(object)));
 
     gc_assert(is_lisp_pointer(object));
     gc_assert(from_space_p(object));
@@ -1541,6 +1561,14 @@ copy_large_unboxed_object(lispobj object, long nwords)
     int tag;
     lispobj *new;
     page_index_t first_page;
+
+    gc_assert_page_lock_is_held(object);
+    gc_assert(!forwarding_pointer_p(native_pointer(object)));
+    
+#ifdef LISP_FEATURE_PARALLEL_GC
+    LOCK(ALLOCATION);
+    gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
+#endif
 
     gc_assert(is_lisp_pointer(object));
     gc_assert(from_space_p(object));
@@ -1629,9 +1657,19 @@ copy_large_unboxed_object(lispobj object, long nwords)
         generations[new_space].bytes_allocated += nwords*N_WORD_BYTES;
         bytes_allocated -= bytes_freed;
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+        gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
+        UNLOCK(ALLOCATION);
+#endif
+
         return(object);
     }
     else {
+#ifdef LISP_FEATURE_PARALLEL_GC
+        gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
+        UNLOCK(ALLOCATION);
+#endif
+
         /* Get tag of object. */
         tag = lowtag_of(object);
 
@@ -2132,6 +2170,11 @@ trans_lutex(lispobj object)
     gc_assert(is_lisp_pointer(object));
     copied = copy_object(object, words);
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+    if (in_parallel_gc)
+        LOCK(TRANS_LUTEX);
+#endif
+
     /* Update the links, since the lutex moved in memory. */
     if (lutex->next) {
         lutex->next->prev = (struct lutex *) native_pointer(copied);
@@ -2143,6 +2186,11 @@ trans_lutex(lispobj object)
         generations[lutex->gen].lutexes =
           (struct lutex *) native_pointer(copied);
     }
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+    if (in_parallel_gc)
+        UNLOCK(TRANS_LUTEX);
+#endif
 
     return copied;
 }
@@ -2180,12 +2228,20 @@ scav_weak_pointer(lispobj *where, lispobj object)
      */
     struct weak_pointer * wp = (struct weak_pointer*)where;
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+    LOCK(WEAK_PTRS);
+#endif
+
     if (NULL == wp->next) {
         wp->next = weak_pointers;
         weak_pointers = wp;
         if (NULL == wp->next)
             wp->next = wp;
     }
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+    UNLOCK(WEAK_PTRS);
+#endif
 
     /* Do not let GC scavenge the value slot of the weak pointer.
      * (That is why it is a weak pointer.) */
@@ -3051,9 +3107,10 @@ static struct new_area new_areas_1[NUM_NEW_AREAS];
 static struct new_area new_areas_2[NUM_NEW_AREAS];
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-int n_gc_threads = 2;
+int n_gc_threads = 80;
 static __thread int gc_thread_id;
 static __thread long pages_scavenged;
+int *scav_count;
 #endif
 
 page_index_t current_page;
@@ -3085,28 +3142,24 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
     for (;;) {
         page_index_t i, last_page;
         int all_wp;
-
-        //LOCK(PAGE_TABLE);
-        pthread_mutex_lock(&free_pages_lock);
-
+#ifdef LISP_FEATURE_PARALLEL_GC
+        gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
+#endif
         i = current_page;
 
         /* Note that this skips over open regions when it encounters them. */
         do {
             if (++i >= last_free_page) {
-
-                //UNLOCK(PAGE_TABLE);
-                pthread_mutex_unlock(&free_pages_lock);
-
+#ifdef LISP_FEATURE_PARALLEL_GC
+                gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
+#endif
                 FSHOW((stderr,
-                       "/done with one full scan of newspace generation %d (%ld pages) (#%d)\n",
-                       generation, pages_scavenged, gc_thread_id));
+                       "/done with one full scan of newspace generation %d (%ld pages)\n",
+                       generation, pages_scavenged));
 
                 return;
             }
         } while (!scavengeable_page_p(i, generation));
-
-
 
         /* The scavenge will start at the region_start_offset of
          * page i.
@@ -3147,13 +3200,20 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
             new_areas_ignore_page = last_page;
 
             pages_scavenged += last_page - i;
-            //UNLOCK(PAGE_TABLE);
-            pthread_mutex_unlock(&free_pages_lock);
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+            if (in_parallel_gc) {
+                page_index_t p = find_page_index(page_region_start(i));
+                gc_assert(scav_count[p] == 0);
+                scav_count[p]++;
+            }
+            gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
+#endif
             scavenge(page_region_start(i), nwords);
         } else {
-            //UNLOCK(PAGE_TABLE);
-            pthread_mutex_unlock(&free_pages_lock);
+#ifdef LISP_FEATURE_PARALLEL_GC
+            gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
+#endif
         }
     }
 }
@@ -3176,6 +3236,8 @@ gc_thread_fn(void *argp)
     return NULL;
 }
 
+pthread_mutex_t *page_mutexes;
+
 static void
 scavenge_newspace_generation_one_scan(generation_index_t gen)
 {
@@ -3183,7 +3245,23 @@ scavenge_newspace_generation_one_scan(generation_index_t gen)
     pthread_t th[n_gc_threads];
     struct gc_thread_args args[n_gc_threads];
 
+    page_mutexes = malloc(sizeof(pthread_mutex_t) * page_table_pages);
+    {
+        pthread_mutexattr_t attr;
+        pthread_mutexattr_init(&attr);
+        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE_NP);
+
+        for (i = 0; i < page_table_pages; i++)
+            pthread_mutex_init(&page_mutexes[i], &attr);
+
+        pthread_mutexattr_destroy(&attr);
+    }
+
+    scav_count = calloc(page_table_pages, sizeof(int));
+
+    gc_assert(in_parallel_gc == 0);
     current_page = -1;
+    in_parallel_gc = 1;
 
     for (i = 0; i < n_gc_threads; i++) {
         args[i].generation = gen;
@@ -3202,6 +3280,12 @@ scavenge_newspace_generation_one_scan(generation_index_t gen)
             FSHOW((stderr, "/joined GC thread #%d (tid %ld)\n", i, th[i]));
     }
 
+    for (i = 0; i < page_table_pages; i++)
+        pthread_mutex_destroy(&page_mutexes[i]);
+    free(page_mutexes);
+    free(scav_count);
+
+    in_parallel_gc = 0;
     SHOW("joined all GC threads");
 }
 
@@ -4298,23 +4382,28 @@ garbage_collect_generation(generation_index_t generation, int raise)
      * this debugging code is just stale, but I haven't tried to
      * figure it out. It should be figured out and then either made to
      * work or just deleted. */
-#define RESCAN_CHECK 0
+#define RESCAN_CHECK 1 // don't forget to disable this. XXX
 #if RESCAN_CHECK
     /* As a check re-scavenge the newspace once; no new objects should
      * be found. */
     {
         long old_bytes_allocated = bytes_allocated;
-        long bytes_allocated;
+        long new_bytes_allocated;
 
         /* Start with a full scavenge. */
+#ifdef LISP_FEATURE_PARALLEL_GC
+        current_page = -1;
+        scavenge_newspace_generation_one_scan_aux(new_space);
+#else
         scavenge_newspace_generation_one_scan(new_space);
+#endif
 
         /* Flush the current regions, updating the tables. */
         gc_alloc_update_all_page_tables();
 
-        bytes_allocated = bytes_allocated - old_bytes_allocated;
+        new_bytes_allocated = bytes_allocated - old_bytes_allocated;
 
-        if (bytes_allocated != 0) {
+        if (new_bytes_allocated != 0) {
             lose("Rescan of new_space allocated %d more bytes.\n",
                  bytes_allocated);
         }

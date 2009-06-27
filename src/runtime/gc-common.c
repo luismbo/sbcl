@@ -55,9 +55,32 @@
 size_t dynamic_space_size = DEFAULT_DYNAMIC_SPACE_SIZE;
 size_t thread_control_stack_size = DEFAULT_CONTROL_STACK_SIZE;
 
-inline static boolean
+#ifdef LISP_FEATURE_PARALLEL_GC
+__thread page_index_t holding_scavenge_lock = -1;
+extern pthread_mutex_t *page_mutexes;
+extern int in_parallel_gc;
+
+void gc_assert_page_lock_is_held(lispobj obj) {
+    gc_assert(is_lisp_pointer(obj));
+
+    if (in_parallel_gc) {
+        void *ptr = native_pointer(obj);
+        page_index_t page = find_page_index(ptr);
+        gc_assert(page != -1);
+        if (page != holding_scavenge_lock)
+            lose("oops, page=%ld but holding lock for %ld\n",
+                 page, holding_scavenge_lock);
+        gc_assert(holding_scavenge_lock != -1);
+    }
+}
+#endif
+
+inline boolean
 forwarding_pointer_p(lispobj *pointer) {
     lispobj first_word=*pointer;
+#ifdef LISP_FEATURE_PARALLEL_GC
+    gc_assert_page_lock_is_held(make_lispobj(pointer, OTHER_POINTER_LOWTAG));
+#endif
 #ifdef LISP_FEATURE_GENCGC
     return (first_word == 0x01);
 #else
@@ -65,6 +88,13 @@ forwarding_pointer_p(lispobj *pointer) {
             && new_space_p(first_word));
 #endif
 }
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+inline static boolean
+forwarding_pointer_p_without_lock_assert(lispobj *pointer) {
+    return *pointer == 0x01;
+}
+#endif
 
 static inline lispobj *
 forwarding_pointer_value(lispobj *pointer) {
@@ -74,8 +104,43 @@ forwarding_pointer_value(lispobj *pointer) {
     return (lispobj *) ((pointer_sized_uint_t) pointer[0]);
 #endif
 }
+
 static inline lispobj
 set_forwarding_pointer(lispobj * pointer, lispobj newspace_copy) {
+#ifdef GC_ASSERTIONS
+    if (forwarding_pointer_p(pointer)) {
+        lispobj old = (lispobj) forwarding_pointer_value(pointer);
+        fprintf(stderr, "/oops, a forwarding pointer was already set.\n");
+        if (old != newspace_copy)
+            fprintf(stderr, "/fp new=%lx, old=%lx\n", old, newspace_copy);
+        gc_assert(old == newspace_copy);
+    }
+#endif
+    gc_assert(!forwarding_pointer_p(pointer));
+
+#ifdef LISP_FEATURE_GENCGC
+    pointer[0]=0x01;
+    pointer[1]=newspace_copy;
+#else
+    pointer[0]=newspace_copy;
+#endif
+    return newspace_copy;
+}
+
+// Used in scav_other_pointer() because some of the transporters set a
+// forwarding pointer and others don't so we can't assert that a
+// forwarding pointer hasn't already been set.
+static inline lispobj
+set_forwarding_pointer_FIXME(lispobj *pointer, lispobj newspace_copy) {
+#ifdef GC_ASSERTIONS
+    if (forwarding_pointer_p(pointer)) {
+        lispobj old = (lispobj) forwarding_pointer_value(pointer);
+        if (old != newspace_copy)
+            fprintf(stderr, "/FP oops, new=%lx, old=%lx\n", old, newspace_copy);
+        gc_assert(old == newspace_copy);
+    }
+#endif
+
 #ifdef LISP_FEATURE_GENCGC
     pointer[0]=0x01;
     pointer[1]=newspace_copy;
@@ -105,6 +170,9 @@ gc_general_copy_object(lispobj object, long nwords, int page_type_flag)
     gc_assert(is_lisp_pointer(object));
     gc_assert(from_space_p(object));
     gc_assert((nwords & 0x01) == 0);
+
+    gc_assert_page_lock_is_held(object);
+    gc_assert(!forwarding_pointer_p(native_pointer(object)));
 
     /* Get tag of object. */
     tag = lowtag_of(object);
@@ -143,15 +211,13 @@ scavenge(lispobj *start, long n_words)
     lispobj *object_ptr;
     long n_words_scavenged;
 
-    LOCK(SCAVENGE);
-
     for (object_ptr = start;
          object_ptr < end;
          object_ptr += n_words_scavenged) {
 
         lispobj object = *object_ptr;
 #ifdef LISP_FEATURE_GENCGC
-        if (forwarding_pointer_p(object_ptr))
+        if (forwarding_pointer_p_without_lock_assert(object_ptr))
             lose("unexpect forwarding pointer in scavenge: %p, start=%p, n=%l\n",
                  object_ptr, start, n_words);
 #endif
@@ -160,6 +226,27 @@ scavenge(lispobj *start, long n_words)
                 /* It currently points to old space. Check for a
                  * forwarding pointer. */
                 lispobj *ptr = native_pointer(object);
+#ifdef LISP_FEATURE_PARALLEL_GC
+                page_index_t prev_page_lock = holding_scavenge_lock;
+                pthread_mutex_t *lock;
+
+                if (in_parallel_gc) {
+                    int pi = find_page_index(ptr);
+                    gc_assert(pi != -1);
+                    lock = &page_mutexes[pi];
+                    gc_lose_unless(0 == pthread_mutex_lock(lock));
+                    holding_scavenge_lock = pi;
+                }
+
+                /* Large objects may have been promoted by another
+                 * thread at this point. They won't have a forwarding
+                 * pointer and they won't be in fromspace anymore. */
+                if (!from_space_p(object)) {
+                    gc_assert(!forwarding_pointer_p(ptr));
+                    n_words_scavenged = 1;
+                    continue;
+                }
+#endif
                 if (forwarding_pointer_p(ptr)) {
                     /* Yes, there's a forwarding pointer. */
                     *object_ptr = LOW_WORD(forwarding_pointer_value(ptr));
@@ -169,12 +256,19 @@ scavenge(lispobj *start, long n_words)
                     n_words_scavenged =
                         (scavtab[widetag_of(object)])(object_ptr, object);
                 }
+#ifdef LISP_FEATURE_PARALLEL_GC
+                if (in_parallel_gc) {
+                    holding_scavenge_lock = prev_page_lock;
+                    gc_lose_unless(0 == pthread_mutex_unlock(lock));
+                }
+#endif
             } else {
                 /* It points somewhere other than oldspace. Leave it
                  * alone. */
                 n_words_scavenged = 1;
             }
         }
+
 #if !defined(LISP_FEATURE_X86) && !defined(LISP_FEATURE_X86_64)
         /* This workaround is probably not needed for those ports
            which don't have a partitioned register set (and therefore
@@ -205,13 +299,18 @@ If you can reproduce this warning, please send a bug report\n\
             n_words_scavenged = 1;
         } else {
             /* It's some sort of header object or another. */
+#ifdef LISP_FEATURE_PARALLEL_GC
+            int prev_lock = holding_scavenge_lock;
+            holding_scavenge_lock = -1;
+#endif
             n_words_scavenged =
                 (scavtab[widetag_of(object)])(object_ptr, object);
+#ifdef LISP_FEATURE_PARALLEL_GC
+            holding_scavenge_lock = prev_lock;
+#endif
         }
 
     }
-
-    UNLOCK(SCAVENGE);
 
     gc_assert_verbose(object_ptr == end, "Final object pointer %p, start %p, end %p\n",
                       object_ptr, start, end);
@@ -227,9 +326,11 @@ scav_fun_pointer(lispobj *where, lispobj object)
     lispobj copy;
 
     gc_assert(is_lisp_pointer(object));
+    gc_assert_page_lock_is_held(object);
 
     /* Object is a pointer into from_space - not a FP. */
     first_pointer = (lispobj *) native_pointer(object);
+    gc_assert(!forwarding_pointer_p(first_pointer));
 
     /* must transport object -- object may point to either a function
      * header, a closure function header, or to a closure header. */
@@ -237,15 +338,15 @@ scav_fun_pointer(lispobj *where, lispobj object)
     switch (widetag_of(*first_pointer)) {
     case SIMPLE_FUN_HEADER_WIDETAG:
         copy = trans_fun_header(object);
+        gc_assert((lispobj) forwarding_pointer_value(first_pointer) == copy);
         break;
     default:
         copy = trans_boxed(object);
+        if (copy != object) {
+            /* Set forwarding pointer */
+            set_forwarding_pointer(first_pointer,copy);
+        }
         break;
-    }
-
-    if (copy != object) {
-        /* Set forwarding pointer */
-        set_forwarding_pointer(first_pointer,copy);
     }
 
     gc_assert(is_lisp_pointer(copy));
@@ -265,6 +366,8 @@ trans_code(struct code *code)
     long nheader_words, ncode_words, nwords;
     unsigned long displacement;
     lispobj fheaderl, *prev_pointer;
+
+    gc_assert_page_lock_is_held(make_lispobj(code, OTHER_POINTER_LOWTAG));
 
     /* if object has already been transported, just return pointer */
     first = code->header;
@@ -296,8 +399,9 @@ trans_code(struct code *code)
 #endif
 
 #ifdef LISP_FEATURE_GENCGC
-    if (new_code == code)
+    if (new_code == code) {
         return new_code;
+    }
 #endif
 
     displacement = l_new_code - l_code;
@@ -326,7 +430,26 @@ trans_code(struct code *code)
         printf("fheaderp->header (at %x) <- %x\n",
                &(fheaderp->header) , nfheaderl);
 #endif
+#ifdef LISP_FEATURE_PARALLEL_GC
+        if (in_parallel_gc) {
+            page_index_t p = find_page_index(fheaderp);
+            if (holding_scavenge_lock != p) {
+                page_index_t prev = holding_scavenge_lock;
+                holding_scavenge_lock = p;
+
+                gc_lose_unless(0 == pthread_mutex_lock(&page_mutexes[p]));
+                set_forwarding_pointer((lispobj *) fheaderp, nfheaderl);
+                gc_lose_unless(0 == pthread_mutex_unlock(&page_mutexes[p]));
+
+                holding_scavenge_lock = prev;
+                goto fp_set;
+            }
+        }
+#endif
         set_forwarding_pointer((lispobj *)fheaderp, nfheaderl);
+#ifdef LISP_FEATURE_PARALLEL_GC
+    fp_set:
+#endif
 
         /* fix self pointer. */
         nfheaderp->self =
@@ -439,6 +562,8 @@ trans_return_pc_header(lispobj object)
     struct code *code, *ncode;
 
     return_pc = (struct simple_fun *) native_pointer(object);
+
+    gc_assert_page_lock_is_held(object);
     /* FIXME: was times 4, should it really be N_WORD_BYTES? */
     offset = HeaderValue(return_pc->header) * N_WORD_BYTES;
 
@@ -493,12 +618,30 @@ trans_fun_header(lispobj object)
     unsigned long offset;
     struct code *code, *ncode;
 
+    gc_assert_page_lock_is_held(object);
+
     fheader = (struct simple_fun *) native_pointer(object);
     /* FIXME: was times 4, should it really be N_WORD_BYTES? */
     offset = HeaderValue(fheader->header) * N_WORD_BYTES;
 
     /* Transport the whole code object */
     code = (struct code *) ((unsigned long) fheader - offset);
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+    if (in_parallel_gc) {
+        page_index_t p = find_page_index(code);
+        if (holding_scavenge_lock != p) {
+            page_index_t prev = holding_scavenge_lock;
+            holding_scavenge_lock = p;
+            gc_assert(0 == pthread_mutex_lock(&page_mutexes[p]));
+            ncode = trans_code(code);
+            gc_assert(0 == pthread_mutex_unlock(&page_mutexes[p]));
+            holding_scavenge_lock = prev;
+            return ((lispobj) LOW_WORD(ncode) + offset) | FUN_POINTER_LOWTAG;
+        }
+    }
+#endif
+
     ncode = trans_code(code);
 
     return ((lispobj) LOW_WORD(ncode) + offset) | FUN_POINTER_LOWTAG;
@@ -515,7 +658,6 @@ scav_instance_pointer(lispobj *where, lispobj object)
     lispobj copy, *first_pointer;
 
     /* Object is a pointer into from space - not a FP. */
-    //SHOW("about to call trans_boxed() on an intance pointer");
     copy = trans_boxed(object);
 
 #ifdef LISP_FEATURE_GENCGC
@@ -567,6 +709,8 @@ trans_list(lispobj object)
     struct cons *cons, *new_cons;
     lispobj cdr;
 
+    gc_assert_page_lock_is_held(object);
+
     cons = (struct cons *) native_pointer(object);
 
     /* Copy 'object'. */
@@ -579,8 +723,12 @@ trans_list(lispobj object)
     /* Grab the cdr: set_forwarding_pointer will clobber it in GENCGC  */
     cdr = cons->cdr;
 
-    set_forwarding_pointer((lispobj *)cons, new_list_pointer);
+    //set_forwarding_pointer((lispobj *)cons, new_list_pointer);
 
+    // tmp
+    return new_list_pointer;
+
+#if 0
     /* Try to linearize the list in the cdr direction to help reduce
      * paging. */
     while (1) {
@@ -613,6 +761,7 @@ trans_list(lispobj object)
     }
 
     return new_list_pointer;
+#endif
 }
 
 
@@ -626,13 +775,14 @@ scav_other_pointer(lispobj *where, lispobj object)
     lispobj first, *first_pointer;
 
     gc_assert(is_lisp_pointer(object));
+    gc_assert_page_lock_is_held(object);
 
     /* Object is a pointer into from space - not FP. */
     first_pointer = (lispobj *) native_pointer(object);
     first = (transother[widetag_of(*first_pointer)])(object);
 
     if (first != object) {
-        set_forwarding_pointer(first_pointer, first);
+        set_forwarding_pointer_FIXME(first_pointer, first);
 #ifdef LISP_FEATURE_GENCGC
         *where = first;
 #endif
@@ -688,13 +838,37 @@ scav_instance(lispobj *where, lispobj object)
     lispobj nuntagged;
     long ntotal = HeaderValue(object);
     lispobj layout = ((struct instance *)where)->slots[0];
+#ifdef LISP_FEATURE_PARALLEL_GC
+    page_index_t prev, p;
+#endif
 
     if (!layout)
         return 1;
-    if (forwarding_pointer_p(native_pointer(layout)))
+#ifdef LISP_FEATURE_PARALLEL_GC
+    if (in_parallel_gc) {
+        p = find_page_index(native_pointer(layout));
+        prev = holding_scavenge_lock;
+        holding_scavenge_lock = p;
+        gc_lose_unless(0 == pthread_mutex_lock(&page_mutexes[p]));
+    }
+#endif
+
+    if (
+#ifdef LISP_FEATURE_PARALLEL_GC
+        from_space_p(layout) &&
+#endif
+        forwarding_pointer_p(native_pointer(layout)))
         layout = (lispobj) forwarding_pointer_value(native_pointer(layout));
 
     nuntagged = ((struct layout *)native_pointer(layout))->n_untagged_slots;
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+    if (in_parallel_gc) {
+        gc_lose_unless(0 == pthread_mutex_unlock(&page_mutexes[p]));
+        holding_scavenge_lock = prev;
+    }
+#endif
+
     scavenge(where + 1, ntotal - fixnum_value(nuntagged));
 
     return ntotal + 1;
@@ -707,12 +881,12 @@ trans_boxed(lispobj object)
     unsigned long length;
 
     gc_assert(is_lisp_pointer(object));
+    gc_assert_page_lock_is_held(object);
 
     header = *((lispobj *) native_pointer(object));
     length = HeaderValue(header) + 1;
     length = CEILING(length, 2);
 
-    //SHOW("about to call copy_object in trans_boxed()");
     return copy_object(object, length);
 }
 
@@ -777,7 +951,7 @@ trans_unboxed(lispobj object)
     lispobj header;
     unsigned long length;
 
-
+    gc_assert_page_lock_is_held(object);
     gc_assert(is_lisp_pointer(object));
 
     header = *((lispobj *) native_pointer(object));
@@ -824,6 +998,7 @@ trans_base_string(lispobj object)
     long length, nwords;
 
     gc_assert(is_lisp_pointer(object));
+    gc_assert_page_lock_is_held(object);
 
     /* NOTE: A string contains one more byte of data (a terminating
      * '\0' to help when interfacing with C functions) than indicated
@@ -875,6 +1050,7 @@ trans_character_string(lispobj object)
     int length, nwords;
 
     gc_assert(is_lisp_pointer(object));
+    gc_assert_page_lock_is_held(object);
 
     /* NOTE: A string contains one more byte of data (a terminating
      * '\0' to help when interfacing with C functions) than indicated
@@ -911,6 +1087,7 @@ trans_vector(lispobj object)
     long length, nwords;
 
     gc_assert(is_lisp_pointer(object));
+    gc_assert_page_lock_is_held(object);
 
     vector = (struct vector *) native_pointer(object);
 
@@ -1014,6 +1191,7 @@ trans_vector_unsigned_byte_2(lispobj object)
     long length, nwords;
 
     gc_assert(is_lisp_pointer(object));
+    gc_assert_page_lock_is_held(object);
 
     vector = (struct vector *) native_pointer(object);
     length = fixnum_value(vector->length);
@@ -1225,6 +1403,9 @@ trans_vector_unsigned_byte_64(lispobj object)
     long length, nwords;
 
     gc_assert(is_lisp_pointer(object));
+
+    gc_assert_page_lock_is_held(object);
+    gc_assert(from_space_p(object));
 
     vector = (struct vector *) native_pointer(object);
     length = fixnum_value(vector->length);
@@ -1528,9 +1709,16 @@ trans_weak_pointer(lispobj object)
     wp = (struct weak_pointer *) native_pointer(copy);
 
     gc_assert(widetag_of(wp->header)==WEAK_POINTER_WIDETAG);
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+    LOCK(WEAK_PTRS);
+#endif
     /* Push the weak pointer onto the list of weak pointers. */
     wp->next = (struct weak_pointer *)LOW_WORD(weak_pointers);
     weak_pointers = wp;
+#ifdef LISP_FEATURE_PARALLEL_GC
+    UNLOCK(WEAK_PTRS);
+#endif
 #endif
     return copy;
 }

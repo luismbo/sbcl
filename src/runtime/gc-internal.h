@@ -16,7 +16,7 @@
 #ifndef _GC_INTERNAL_H_
 #define _GC_INTERNAL_H_
 
-// temporary...
+#ifdef LISP_FEATURE_PARALLEL_GC
 #include "thread.h"
 
 enum {
@@ -25,14 +25,22 @@ enum {
     ALLOCATION,
     STEAL_BLOCKS,
     COPY_LOCK,
+    NEW_AREAS,
+    TRANS_LUTEX,
+    WEAK_PTRS,
     N_LOCKS
 };
 
 extern pthread_mutex_t hammer_locks[N_LOCKS];
 
-#define LOCK(x) pthread_mutex_lock(&hammer_locks[x])
-#define UNLOCK(x) pthread_mutex_unlock(&hammer_locks[x])
+#define LOCK(x) gc_lose_unless(0 == pthread_mutex_lock(&hammer_locks[x]))
+#define UNLOCK(x) gc_lose_unless(0 == pthread_mutex_unlock(&hammer_locks[x]))
 
+void assert_page_lock_is_held(lispobj);
+
+#else
+#define gc_assert_page_lock_is_held(obj)
+#endif
 
 #include <genesis/simple-fun.h>
 
@@ -42,7 +50,8 @@ extern pthread_mutex_t hammer_locks[N_LOCKS];
  * And it's unsafe to do so while things like gc_assert(0 ==
  * thread_mutex_lock(&allocation_lock)) exist. - MG 2009-01-13
  */
-#if 1
+#define GC_ASSERTIONS 1
+#if GC_ASSERTIONS
 # define gc_assert(ex)                                                 \
 do {                                                                   \
     if (!(ex)) gc_abort();                                             \
@@ -58,6 +67,8 @@ do {                                                                   \
 # define gc_assert(ex)
 # define gc_assert_verbose(ex, fmt, ...)
 #endif
+
+#define gc_lose_unless(ex) do { if (!(ex)) gc_abort(); } while (0)
 
 #define gc_abort()                                                     \
   lose("GC invariant lost, file \"%s\", line %d\n", __FILE__, __LINE__)
