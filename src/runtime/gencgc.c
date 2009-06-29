@@ -59,6 +59,7 @@
 #ifdef LISP_FEATURE_PARALLEL_GC
 pthread_mutex_t hammer_locks[N_LOCKS];
 int in_parallel_gc = 0;
+int active_gc_threads;
 #endif
 
 extern inline boolean forwarding_pointer_p(lispobj *);
@@ -234,7 +235,7 @@ page_region_start(page_index_t page_index)
 
 /* Find the page index within the page_table for the given
  * address. Return -1 on failure. */
-inline page_index_t
+/*inline*/ page_index_t
 find_page_index(void *addr)
 {
     if (addr >= heap_base) {
@@ -839,7 +840,7 @@ struct new_area {
 static struct new_area (*new_areas)[];
 static long new_areas_index;
 long max_new_areas;
-
+extern page_index_t current_page;
 /* Add a new area to new_areas. */
 static void
 add_new_area(page_index_t first_page, size_t offset, size_t size)
@@ -855,6 +856,12 @@ add_new_area(page_index_t first_page, size_t offset, size_t size)
     case 0:
         return;
     case 1:
+#ifdef LISP_FEATURE_PARALLEL_GC
+        gc_assert(new_areas_ignore_page == current_page);
+        // FIXME.
+        if (in_parallel_gc)
+            break;
+#endif
         if (first_page > new_areas_ignore_page)
             return;
         break;
@@ -1560,7 +1567,7 @@ copy_large_unboxed_object(lispobj object, long nwords)
 
     gc_assert_page_lock_is_held(object);
     gc_assert(!forwarding_pointer_p(native_pointer(object)));
-    
+
 #ifdef LISP_FEATURE_PARALLEL_GC
     gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
 #endif
@@ -3120,6 +3127,8 @@ scavengeable_page_p(page_index_t idx, generation_index_t gen)
             || page_table[idx].dont_move == 1);
 }
 
+// TODO: refactor this function. Very confusing.
+
 /* Do one full scan of the new space generation. This is not enough to
  * complete the job as new objects may be added to the generation in
  * the process which are not scavenged. */
@@ -3137,6 +3146,7 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
         int all_wp;
 #ifdef LISP_FEATURE_PARALLEL_GC
         gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
+        gc_assert(new_areas_ignore_page == current_page);
 #endif
         i = current_page;
 
@@ -3144,6 +3154,7 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
         do {
             if (++i >= last_free_page) {
 #ifdef LISP_FEATURE_PARALLEL_GC
+                active_gc_threads--;
                 gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
 #endif
                 FSHOW((stderr,
@@ -3153,6 +3164,8 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
                 return;
             }
         } while (!scavengeable_page_p(i, generation));
+
+        //gc_assert(page_no_region_p(i));
 
         /* The scavenge will start at the region_start_offset of
          * page i.
@@ -3182,6 +3195,10 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
 
         current_page = last_page;
 
+        // Moved this outside otherwise add_new_area might see
+        // a bogus value.
+        new_areas_ignore_page = last_page;
+
         /* Do a limited check for write-protected pages.  */
         if (!all_wp) {
             long nwords = (((unsigned long)
@@ -3189,8 +3206,6 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
                              + npage_bytes(last_page-i)
                              + page_table[i].region_start_offset))
                            / N_WORD_BYTES);
-
-            new_areas_ignore_page = last_page;
 
             pages_scavenged += last_page - i;
 
@@ -3204,6 +3219,8 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
 #endif
             scavenge(page_region_start(i), nwords);
         } else {
+            // TODO: instead of releasing the lock here. Continue the
+            // search for scavengeable pages. Sounds better.
 #ifdef LISP_FEATURE_PARALLEL_GC
             gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
 #endif
@@ -3255,6 +3272,8 @@ scavenge_newspace_generation_one_scan(generation_index_t gen)
     gc_assert(in_parallel_gc == 0);
     current_page = -1;
     in_parallel_gc = 1;
+    new_areas_ignore_page = -1;
+    active_gc_threads = n_gc_threads;
 
     for (i = 0; i < n_gc_threads; i++) {
         args[i].generation = gen;
@@ -3278,6 +3297,7 @@ scavenge_newspace_generation_one_scan(generation_index_t gen)
     free(page_mutexes);
     free(scav_count);
 
+    gc_assert(active_gc_threads == 0);
     in_parallel_gc = 0;
     SHOW("joined all GC threads");
 }
@@ -4386,6 +4406,7 @@ garbage_collect_generation(generation_index_t generation, int raise)
         /* Start with a full scavenge. */
 #ifdef LISP_FEATURE_PARALLEL_GC
         current_page = -1;
+        new_areas_ignore_page = -1;
         scavenge_newspace_generation_one_scan_aux(new_space);
 #else
         scavenge_newspace_generation_one_scan(new_space);
