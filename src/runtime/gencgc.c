@@ -355,9 +355,9 @@ page_index_t last_free_page;
  * >1 thread at a time and must be thread-safe.  This lock must be
  * seized before all accesses to generations[] or to parts of
  * page_table[] that other threads may want to see */
-static pthread_mutex_t free_pages_lock = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t free_pages_lock = PTHREAD_MUTEX_INITIALIZER;
 /* This lock is used to protect non-thread-local allocation. */
-static pthread_mutex_t allocation_lock = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t allocation_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
 
 
@@ -633,7 +633,7 @@ zero_dirty_pages(page_index_t start, page_index_t end) {
 
 /* We are only using two regions at present. Both are for the current
  * newspace generation. */
-struct alloc_region boxed_region;
+MAYBE_THREAD_LOCAL struct alloc_region boxed_region;
 struct alloc_region unboxed_region;
 
 /* The generation currently being allocated to. */
@@ -1310,10 +1310,6 @@ gc_alloc_with_region(long nbytes,int page_type_flag, struct alloc_region *my_reg
     if (nbytes>=large_object_size)
         return gc_alloc_large(nbytes, page_type_flag, my_region);
 
-#ifdef LISP_FEATURE_PARALLEL_GC
-    LOCK(ALLOCATION);
-#endif
-
     /* Check whether there is room in the current alloc region. */
     new_free_pointer = my_region->free_pointer + nbytes;
 
@@ -1334,9 +1330,6 @@ gc_alloc_with_region(long nbytes,int page_type_flag, struct alloc_region *my_reg
             /* Set up a new region. */
             gc_alloc_new_region(32 /*bytes*/, page_type_flag, my_region);
         }
-#ifdef LISP_FEATURE_PARALLEL_GC
-        UNLOCK(ALLOCATION);
-#endif
         return((void *)new_obj);
     }
 
@@ -1345,10 +1338,6 @@ gc_alloc_with_region(long nbytes,int page_type_flag, struct alloc_region *my_reg
 
     gc_alloc_update_page_tables(page_type_flag, my_region);
     gc_alloc_new_region(nbytes, page_type_flag, my_region);
-
-#ifdef LISP_FEATURE_PARALLEL_GC
-    UNLOCK(ALLOCATION);
-#endif
 
     return gc_alloc_with_region(nbytes, page_type_flag, my_region,0);
 }
@@ -3107,8 +3096,8 @@ static struct new_area new_areas_1[NUM_NEW_AREAS];
 static struct new_area new_areas_2[NUM_NEW_AREAS];
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-int n_gc_threads = 80;
-static __thread int gc_thread_id;
+int n_gc_threads = 29;
+__thread int gc_thread_id;
 static __thread long pages_scavenged;
 int *scav_count;
 #endif
@@ -3241,7 +3230,9 @@ gc_thread_fn(void *argp)
     struct gc_thread_args *args = (struct gc_thread_args *) argp;
 
     gc_thread_id = args->id;
+    gc_set_region_empty(&boxed_region);
     scavenge_newspace_generation_one_scan_aux(args->generation);
+    gc_alloc_update_page_tables(BOXED_PAGE_FLAG, &boxed_region);
 
     return NULL;
 }

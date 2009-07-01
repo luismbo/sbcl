@@ -59,6 +59,8 @@ size_t thread_control_stack_size = DEFAULT_CONTROL_STACK_SIZE;
 __thread page_index_t holding_scavenge_lock = -1;
 extern pthread_mutex_t *page_mutexes;
 extern int in_parallel_gc;
+extern pthread_mutex_t free_pages_lock;
+extern __thread int gc_thread_id;
 
 void gc_assert_page_lock_is_held(lispobj obj) {
     gc_assert(is_lisp_pointer(obj));
@@ -207,6 +209,32 @@ copy_code_object(lispobj object, long nwords)
 
 static long scav_lose(lispobj *where, lispobj object); /* forward decl */
 
+// tmp
+boolean inside_open_region_p(void *ptr)
+{
+    page_index_t idx = find_page_index(ptr);
+    void *start = page_address(idx);
+
+    if (idx == -1) {
+        printf("outside the heap\n");
+        return 0;
+
+    } else {
+        boolean inside = 0;
+        gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
+        if (page_table[idx].allocated & OPEN_REGION_PAGE_FLAG) {
+            //gc_assert(object_ptr < start + page_table[idx].bytes_used);
+            if (ptr >= start + page_table[idx].bytes_used) {
+                printf("//scavenging inside an OPEN REGION (%d)\n",
+                       gc_thread_id);
+                inside = 1;
+            }
+        }
+        gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
+        return inside;
+    }
+}
+
 /* FIXME: Most calls end up going to some trouble to compute an
  * 'n_words' value for this function. The system might be a little
  * simpler if this function used an 'end' parameter instead. */
@@ -222,6 +250,26 @@ scavenge(lispobj *start, long n_words)
          object_ptr += n_words_scavenged) {
 
         lispobj object = *object_ptr;
+/*
+#ifdef LISP_FEATURE_PARALLEL_GC
+        if (in_parallel_gc) {
+            page_index_t idx = find_page_index(object_ptr);
+            void *start = page_address(idx);
+            //gc_assert(idx != -1);
+            if (idx == -1)
+                goto notinheap;
+            gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
+            if (page_table[idx].allocated & OPEN_REGION_PAGE_FLAG) {
+                //gc_assert(object_ptr < start + page_table[idx].bytes_used);
+                if (object_ptr >= start + page_table[idx].bytes_used)
+                    printf("//scavenging inside an OPEN REGION (%d)\n",
+                           gc_thread_id);
+            }
+            gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
+        }
+    notinheap:
+#endif
+*/
 #ifdef LISP_FEATURE_GENCGC
         if (forwarding_pointer_p_without_lock_assert(object_ptr))
             lose("unexpect forwarding pointer in scavenge: %p, start=%p, n=%l\n",
@@ -258,6 +306,7 @@ scavenge(lispobj *start, long n_words)
                     *object_ptr = LOW_WORD(forwarding_pointer_value(ptr));
                     n_words_scavenged = 1;
                 } else {
+                    //boolean open = inside_open_region_p(object_ptr);
                     /* Scavenge that pointer. */
                     n_words_scavenged =
                         (scavtab[widetag_of(object)])(object_ptr, object);
@@ -810,12 +859,14 @@ static long
 scav_other_pointer(lispobj *where, lispobj object)
 {
     lispobj first, *first_pointer;
+    boolean inside;
 
     gc_assert(is_lisp_pointer(object));
     gc_assert_page_lock_is_held(object);
 
     /* Object is a pointer into from space - not FP. */
     first_pointer = (lispobj *) native_pointer(object);
+    //inside = inside_open_region_p(first_pointer);
     first = (transother[widetag_of(*first_pointer)])(object);
 
     if (first != object) {

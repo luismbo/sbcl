@@ -17,8 +17,14 @@ struct alloc_region {
     void  *start_addr;
 };
 
-extern struct alloc_region  boxed_region;
-extern struct alloc_region  unboxed_region;
+#ifdef LISP_FEATURE_PARALLEL_GC
+#define MAYBE_THREAD_LOCAL __thread
+#else
+#define MAYBE_THREAD_LOCAL
+#endif
+
+extern MAYBE_THREAD_LOCAL struct alloc_region boxed_region;
+extern struct alloc_region unboxed_region;
 extern generation_index_t from_space, new_space;
 extern struct weak_pointer *weak_pointers;
 
