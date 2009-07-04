@@ -62,7 +62,7 @@ int in_parallel_gc = 0;
 int active_gc_threads;
 #endif
 
-extern inline boolean forwarding_pointer_p(lispobj *);
+extern inline boolean forwarding_pointer_p_OLD(lispobj *);
 
 /* forward declarations */
 page_index_t  gc_find_freeish_pages(long *restart_page_ptr, long nbytes,
@@ -1391,7 +1391,7 @@ copy_large_object(lispobj object, long nwords)
     page_index_t first_page;
 
     gc_assert_page_lock_is_held(object);
-    gc_assert(!forwarding_pointer_p(native_pointer(object)));
+    gc_assert(!forwarding_pointer_p_OLD(native_pointer(object)));
 
     gc_assert(is_lisp_pointer(object));
     gc_assert(from_space_p(object));
@@ -1518,7 +1518,7 @@ copy_unboxed_object(lispobj object, long nwords)
     lispobj *new;
 
     gc_assert_page_lock_is_held(object);
-    gc_assert(!forwarding_pointer_p(native_pointer(object)));
+    gc_assert(!forwarding_pointer_p_OLD(native_pointer(object)));
 
     gc_assert(is_lisp_pointer(object));
     gc_assert(from_space_p(object));
@@ -1555,7 +1555,7 @@ copy_large_unboxed_object(lispobj object, long nwords)
     page_index_t first_page;
 
     gc_assert_page_lock_is_held(object);
-    gc_assert(!forwarding_pointer_p(native_pointer(object)));
+    gc_assert(!forwarding_pointer_p_OLD(native_pointer(object)));
 
 #ifdef LISP_FEATURE_PARALLEL_GC
     gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
@@ -2157,7 +2157,7 @@ trans_lutex(lispobj object)
     lispobj copied;
     size_t words = CEILING(sizeof(struct lutex)/sizeof(lispobj), 2);
     gc_assert(is_lisp_pointer(object));
-    copied = copy_object(object, words);
+    copied = copy_object_OLD(object, words);
 
 #ifdef LISP_FEATURE_PARALLEL_GC
     if (in_parallel_gc)
@@ -3096,10 +3096,14 @@ static struct new_area new_areas_1[NUM_NEW_AREAS];
 static struct new_area new_areas_2[NUM_NEW_AREAS];
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-int n_gc_threads = 29;
+int n_gc_threads = 2;
 __thread int gc_thread_id;
 static __thread long pages_scavenged;
 int *scav_count;
+#endif
+
+#if PROF_TRANS_LOCK_SPINS
+unsigned long trans_lock_spins;
 #endif
 
 page_index_t current_page;
@@ -3265,6 +3269,9 @@ scavenge_newspace_generation_one_scan(generation_index_t gen)
     in_parallel_gc = 1;
     new_areas_ignore_page = -1;
     active_gc_threads = n_gc_threads;
+#if PROF_TRANS_LOCK_SPINS
+    trans_lock_spins = 0;
+#endif
 
     for (i = 0; i < n_gc_threads; i++) {
         args[i].generation = gen;
@@ -3291,6 +3298,11 @@ scavenge_newspace_generation_one_scan(generation_index_t gen)
     gc_assert(active_gc_threads == 0);
     in_parallel_gc = 0;
     SHOW("joined all GC threads");
+
+#if PROF_TRANS_LOCK_SPINS
+    fprintf(stderr, "/transportation locks were spun %lu times\n",
+            trans_lock_spins);
+#endif
 }
 
 #else

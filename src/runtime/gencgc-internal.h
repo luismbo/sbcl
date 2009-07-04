@@ -142,4 +142,56 @@ new_space_p(lispobj obj)
 extern page_index_t last_free_page;
 extern boolean gencgc_partial_pickup;
 
+/* GENCGC's forwarding pointers are two words wide. The first word
+ * contains the magic value defined below and the second word contains
+ * the actual pointer to newspace. */
+#define FORWARDING_POINTER_MAGIC 1
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+static inline lispobj
+xchg(lispobj *dest, lispobj value)
+{
+    lispobj old;
+    __asm__ __volatile__
+        ("xchg %0,(%1)"
+         : "=r" (old)
+         : "r" (dest), "0" (value)
+         : "memory");
+    return old;
+}
+
+#define TRANS_LOCK_MAGIC 2
+
+#if TRANS_LOCK_MAGIC == FORWARDING_POINTER_MAGIC
+#error "TRANS_LOCK_MAGIC and FORWARDING_POINTER_MAGIC mustn't coincide."
+#endif
+
+#define PROF_TRANS_LOCK_SPINS 1
+
+#if PROF_TRANS_LOCK_SPINS
+extern unsigned long trans_lock_spins;
+#endif
+
+static inline lispobj
+gc_spin_lock(lispobj *ptr)
+{
+    lispobj header;
+spin:
+    header = xchg(ptr, TRANS_LOCK_MAGIC);
+    if (header == TRANS_LOCK_MAGIC) {
+#if PROF_TRANS_LOCK_SPINS
+        trans_lock_spins++;
+#endif
+        goto spin;
+    }
+    return header;
+}
+
+static inline void
+gc_spin_unlock(lispobj *ptr, lispobj header) {
+    COMPILER_BARRIER;
+    *ptr = header;
+}
+#endif /* LISP_FEATURE_PARALLEL_GC */
+
 #endif
