@@ -320,7 +320,8 @@ boolean inside_open_region_p(void *ptr)
     }
 }
 
-static long scav_instance_pointer(lispobj, lispobj, lispobj*);
+static long scav_instance_pointer(lispobj*, lispobj, lispobj);
+static long scav_list_pointer(lispobj*, lispobj, lispobj);
 
 /* FIXME: Most calls end up going to some trouble to compute an
  * 'n_words' value for this function. The system might be a little
@@ -368,7 +369,8 @@ scavenge(lispobj *start, long n_words)
                  * forwarding pointer. */
                 lispobj *ptr = native_pointer(object);
 #ifdef LISP_FEATURE_PARALLEL_GC
-                if (lowtag_of(object) == INSTANCE_POINTER_LOWTAG) {
+                if (lowtag_of(object) == INSTANCE_POINTER_LOWTAG ||
+                    lowtag_of(object) == LIST_POINTER_LOWTAG) {
                     /*
                      * NEW CODE: PER-OBJECT LOCKS
                      *
@@ -386,11 +388,20 @@ scavenge(lispobj *start, long n_words)
                         if (forwarding_pointer_p(header)) {
                             gc_spin_unlock(ptr, header);
                             *object_ptr = forwarding_pointer_value(ptr);
-                        
+
                         } else {
                             // (scavtab[widetag_of(object)])(object_ptr, object);
-                            gc_assert(widetag_of(header) == INSTANCE_HEADER_WIDETAG);
-                            scav_instance_pointer(object, header, object_ptr);
+                            switch (lowtag_of(object)) {
+                            case INSTANCE_POINTER_LOWTAG:
+                                gc_assert(widetag_of(header) == INSTANCE_HEADER_WIDETAG);
+                                scav_instance_pointer(object_ptr, object, header);
+                                break;
+                            case LIST_POINTER_LOWTAG:
+                                scav_list_pointer(object_ptr, object, header);
+                                break;
+                            default:
+                                gc_abort();
+                            }
 
                             /* The spin lock is released by
                              * copy_object() when it inserts the
@@ -842,7 +853,7 @@ trans_fun_header(lispobj object)
  */
 
 static long
-scav_instance_pointer(lispobj object, lispobj header, lispobj *where)
+scav_instance_pointer(lispobj *where, lispobj object, lispobj header)
 {
     lispobj copy;
 
@@ -862,28 +873,18 @@ scav_instance_pointer(lispobj object, lispobj header, lispobj *where)
  * lists and conses
  */
 
-static lispobj trans_list(lispobj object);
+static lispobj trans_list(lispobj object, lispobj car);
 
 static long
-scav_list_pointer(lispobj *where, lispobj object)
+scav_list_pointer(lispobj *where, lispobj object, lispobj car)
 {
-    lispobj first, *first_pointer;
+    lispobj first;
 
     gc_assert(is_lisp_pointer(object));
-    gc_assert_page_lock_is_held(object);
 
-    /* Object is a pointer into from space - not FP. */
-    first_pointer = (lispobj *) native_pointer(object);
+    first = trans_list(object, car);
 
-    first = trans_list(object);
     gc_assert(first != object);
-
-#ifdef LISP_FEATURE_PARALLEL_GC
-    if (in_parallel_gc)
-        gc_lose_unless(0 == pthread_mutex_lock(&page_mutexes[holding_scavenge_lock]));
-#endif
-    gc_assert(forwarding_pointer_p_OLD(first_pointer));
-
     gc_assert(is_lisp_pointer(first));
     gc_assert(!from_space_p(first));
 
@@ -891,85 +892,61 @@ scav_list_pointer(lispobj *where, lispobj object)
     return 1;
 }
 
-
 static lispobj
-trans_list(lispobj object)
+trans_list(lispobj object, lispobj first_car)
 {
     lispobj new_list_pointer;
     struct cons *cons, *new_cons;
     lispobj cdr;
-
-    gc_assert_page_lock_is_held(object);
 
     cons = (struct cons *) native_pointer(object);
 
     /* Copy 'object'. */
     new_cons = (struct cons *)
         gc_general_alloc(sizeof(struct cons), BOXED_PAGE_FLAG, ALLOC_QUICK);
-    new_cons->car = cons->car;
+    new_cons->car = first_car;
     new_cons->cdr = cons->cdr; /* updated later */
-    new_list_pointer = make_lispobj(new_cons,lowtag_of(object));
+    new_list_pointer = make_lispobj(new_cons, lowtag_of(object));
 
     /* Grab the cdr: set_forwarding_pointer will clobber it in GENCGC  */
     cdr = cons->cdr;
 
-    set_forwarding_pointer_OLD((lispobj *)cons, new_list_pointer);
-#ifdef LISP_FEATURE_PARALLEL_GC
-    if (in_parallel_gc)
-        gc_lose_unless(0 == pthread_mutex_unlock(&page_mutexes[holding_scavenge_lock]));
-#endif
+    set_forwarding_pointer((lispobj *) cons, new_list_pointer);
 
     /* Try to linearize the list in the cdr direction to help reduce
      * paging. */
     while (1) {
-        lispobj  new_cdr;
+        lispobj new_cdr, cadr;
         struct cons *cdr_cons, *new_cdr_cons;
-#ifdef LISP_FEATURE_PARALLEL_GC
-        page_index_t prev, page;
-#endif
-
-        if (lowtag_of(cdr) != LIST_POINTER_LOWTAG || !from_space_p(cdr))
-            break;
-
-#ifdef LISP_FEATURE_PARALLEL_GC
-        if (in_parallel_gc) {
-            page = find_page_index(native_pointer(cdr));
-            gc_assert(page != -1);
-            prev = holding_scavenge_lock;
-            holding_scavenge_lock = page;
-            gc_lose_unless(0 == pthread_mutex_lock(&page_mutexes[page]));
-        }
-#endif
-
-        if (forwarding_pointer_p_OLD((lispobj *)native_pointer(cdr))) {
-#ifdef LISP_FEATURE_PARALLEL_GC
-            if (in_parallel_gc) {
-                gc_lose_unless(0 == pthread_mutex_unlock(&page_mutexes[page]));
-                holding_scavenge_lock = prev;
-            }
-#endif
-            break;
-        }
 
         cdr_cons = (struct cons *) native_pointer(cdr);
+
+        if (lowtag_of(cdr) != LIST_POINTER_LOWTAG ||
+            !from_space_p(cdr) ||
+            forwarding_pointer_p(cdr_cons->car))
+            break;
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+        cadr = gc_spin_lock(&cdr_cons->car);
+
+        if (forwarding_pointer_p(cadr)) {
+            gc_spin_unlock(&cdr_cons->car, cadr);
+            break;
+        }
+#else
+        cadr = cdr_cons->car;
+#endif
 
         /* Copy 'cdr'. */
         new_cdr_cons = (struct cons*)
             gc_general_alloc(sizeof(struct cons), BOXED_PAGE_FLAG, ALLOC_QUICK);
-        new_cdr_cons->car = cdr_cons->car;
+        new_cdr_cons->car = cadr;
         new_cdr_cons->cdr = cdr_cons->cdr;
         new_cdr = make_lispobj(new_cdr_cons, lowtag_of(cdr));
 
         /* Grab the cdr before it is clobbered. */
         cdr = cdr_cons->cdr;
-        set_forwarding_pointer_OLD((lispobj *)cdr_cons, new_cdr);
-
-#ifdef LISP_FEATURE_PARALLEL_GC
-        if (in_parallel_gc) {
-            gc_lose_unless(0 == pthread_mutex_unlock(&page_mutexes[page]));
-            holding_scavenge_lock = prev;
-        }
-#endif
+        set_forwarding_pointer((lispobj *) cdr_cons, new_cdr);
 
         /* Update the cdr of the last cons copied into new space to
          * keep the newspace scavenge from having to do it. */
@@ -2375,7 +2352,7 @@ gc_init_tables(void)
         scavtab[EVEN_FIXNUM_LOWTAG|(i<<N_LOWTAG_BITS)] = scav_immediate;
         scavtab[FUN_POINTER_LOWTAG|(i<<N_LOWTAG_BITS)] = scav_fun_pointer;
         /* skipping OTHER_IMMEDIATE_0_LOWTAG */
-        scavtab[LIST_POINTER_LOWTAG|(i<<N_LOWTAG_BITS)] = scav_list_pointer;
+        scavtab[LIST_POINTER_LOWTAG|(i<<N_LOWTAG_BITS)] = scav_lose; //scav_list_pointer;
         scavtab[ODD_FIXNUM_LOWTAG|(i<<N_LOWTAG_BITS)] = scav_immediate;
         scavtab[INSTANCE_POINTER_LOWTAG|(i<<N_LOWTAG_BITS)] =
             scav_lose;
