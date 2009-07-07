@@ -149,8 +149,34 @@ gc_general_alloc(long nbytes, int page_type_flag, int quick_p)
 extern void *gc_general_alloc(long nbytes,int page_type_flag,int quick_p);
 #endif
 
+/*
+ * A few utilities around gc_general_copy_object.
+ */
+
+lispobj gc_general_copy_object(lispobj object, lispobj header, long nwords,
+                               int page_type_flag);
+
+static inline lispobj
+copy_object(lispobj object, lispobj header, long nwords)
+{
+    //FSHOW((stderr, "/copy_object(%lx, %ld)\n", object, nwords));
+    return gc_general_copy_object(object, header, nwords, BOXED_PAGE_FLAG);
+}
+
+static inline lispobj
+copy_unboxed_object(lispobj object, lispobj header, long nwords)
+{
+    return gc_general_copy_object(object, header, nwords, UNBOXED_PAGE_FLAG);
+}
+
+static inline lispobj
+copy_code_object(lispobj object, lispobj header, long nwords)
+{
+    return gc_general_copy_object(object, header, nwords, CODE_PAGE_FLAG);
+}
+
 extern long (*scavtab[256])(lispobj *where, lispobj object);
-extern lispobj (*transother[256])(lispobj object);
+extern lispobj (*transother[256])(lispobj object, lispobj header);
 extern long (*sizetab[256])(lispobj *where);
 
 extern struct weak_pointer *weak_pointers; /* in gc-common.c */
@@ -162,9 +188,8 @@ extern void scav_weak_hash_tables(void);
 extern void scan_weak_hash_tables(void);
 extern void scan_weak_pointers(void);
 
-lispobj  copy_large_unboxed_object(lispobj object, long nwords);
-lispobj  copy_unboxed_object(lispobj object, long nwords);
-lispobj  copy_large_object(lispobj object, long nwords);
+lispobj copy_large_object(lispobj object, lispobj header, long nwords);
+lispobj copy_large_unboxed_object(lispobj object, lispobj header, long nwords);
 
 lispobj *search_read_only_space(void *pointer);
 lispobj *search_static_space(void *pointer);

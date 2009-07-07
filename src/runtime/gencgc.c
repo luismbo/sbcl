@@ -62,8 +62,6 @@ int in_parallel_gc = 0;
 int active_gc_threads;
 #endif
 
-extern inline boolean forwarding_pointer_p_OLD(lispobj *);
-
 /* forward declarations */
 page_index_t  gc_find_freeish_pages(long *restart_page_ptr, long nbytes,
                                     int page_type_flag);
@@ -514,7 +512,8 @@ print_generation_stats() /* FIXME: should take FILE argument, or construct a str
                 generation_average_age(i));
     }
     fprintf(stderr,"   Total bytes allocated    = %lu\n", bytes_allocated);
-    fprintf(stderr,"   Dynamic-space-size bytes = %u\n", dynamic_space_size);
+    fprintf(stderr,"   Dynamic-space-size bytes = %lu\n",
+            (unsigned long) dynamic_space_size);
 
     fpu_restore(fpu_state);
 }
@@ -1384,25 +1383,16 @@ gc_quick_alloc_large_unboxed(long nbytes)
  * Vectors may have shrunk. If the object is not copied the space
  * needs to be reclaimed, and the page_tables corrected. */
 lispobj
-copy_large_object(lispobj object, long nwords)
+copy_large_object(lispobj object, lispobj header, long nwords)
 {
-    int tag;
-    lispobj *new;
     page_index_t first_page;
-
-    gc_assert_page_lock_is_held(object);
-    gc_assert(!forwarding_pointer_p_OLD(native_pointer(object)));
 
     gc_assert(is_lisp_pointer(object));
     gc_assert(from_space_p(object));
     gc_assert((nwords & 0x01) == 0);
 
-#ifdef LISP_FEATURE_PARALLEL_GC
-    gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
-#endif
-
     /* Check whether it's in a large object region. */
-    first_page = find_page_index((void *)object);
+    first_page = find_page_index((void *) object);
     gc_assert(first_page >= 0);
 
     if (page_table[first_page].large_object) {
@@ -1413,6 +1403,10 @@ copy_large_object(lispobj object, long nwords)
         page_index_t next_page;
         unsigned long bytes_freed;
         unsigned long old_bytes_used;
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+        gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
+#endif
 
         /* Note: Any page write-protection must be removed, else a
          * later scavenge_newspace may incorrectly not scavenge these
@@ -1490,50 +1484,14 @@ copy_large_object(lispobj object, long nwords)
 
 #ifdef LISP_FEATURE_PARALLEL_GC
         gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
+
+        gc_spin_unlock(native_pointer(object), header);
 #endif
 
-        return(object);
+        return object;
     } else {
-#ifdef LISP_FEATURE_PARALLEL_GC
-        gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
-#endif
-        /* Get tag of object. */
-        tag = lowtag_of(object);
-
-        /* Allocate space. */
-        new = gc_quick_alloc_large(nwords*N_WORD_BYTES);
-
-        memcpy(new,native_pointer(object),nwords*N_WORD_BYTES);
-
-        /* Return Lisp pointer of new object. */
-        return ((lispobj) new) | tag;
+        return copy_object(object, header, nwords);
     }
-}
-
-/* to copy unboxed objects */
-lispobj
-copy_unboxed_object(lispobj object, long nwords)
-{
-    long tag;
-    lispobj *new;
-
-    gc_assert_page_lock_is_held(object);
-    gc_assert(!forwarding_pointer_p_OLD(native_pointer(object)));
-
-    gc_assert(is_lisp_pointer(object));
-    gc_assert(from_space_p(object));
-    gc_assert((nwords & 0x01) == 0);
-
-    /* Get tag of object. */
-    tag = lowtag_of(object);
-
-    /* Allocate space. */
-    new = gc_quick_alloc_unboxed(nwords*N_WORD_BYTES);
-
-    memcpy(new,native_pointer(object),nwords*N_WORD_BYTES);
-
-    /* Return Lisp pointer of new object. */
-    return ((lispobj) new) | tag;
 }
 
 /* to copy large unboxed objects
@@ -1548,18 +1506,9 @@ copy_unboxed_object(lispobj object, long nwords)
  * KLUDGE: There's a lot of cut-and-paste duplication between this
  * function and copy_large_object(..). -- WHN 20000619 */
 lispobj
-copy_large_unboxed_object(lispobj object, long nwords)
+copy_large_unboxed_object(lispobj object, lispobj header, long nwords)
 {
-    int tag;
-    lispobj *new;
     page_index_t first_page;
-
-    gc_assert_page_lock_is_held(object);
-    gc_assert(!forwarding_pointer_p_OLD(native_pointer(object)));
-
-#ifdef LISP_FEATURE_PARALLEL_GC
-    gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
-#endif
 
     gc_assert(is_lisp_pointer(object));
     gc_assert(from_space_p(object));
@@ -1571,7 +1520,7 @@ copy_large_unboxed_object(lispobj object, long nwords)
     }
 
     /* Check whether it's a large object. */
-    first_page = find_page_index((void *)object);
+    first_page = find_page_index((void *) object);
     gc_assert(first_page >= 0);
 
     if (page_table[first_page].large_object) {
@@ -1583,6 +1532,9 @@ copy_large_unboxed_object(lispobj object, long nwords)
         unsigned long bytes_freed;
         unsigned long old_bytes_used;
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+        gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
+#endif
         gc_assert(page_table[first_page].region_start_offset == 0);
 
         next_page = first_page;
@@ -1650,40 +1602,19 @@ copy_large_unboxed_object(lispobj object, long nwords)
 
 #ifdef LISP_FEATURE_PARALLEL_GC
         gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
+
+        gc_spin_unlock(native_pointer(object), header);
 #endif
+        return object;
 
-        return(object);
-    }
-    else {
-#ifdef LISP_FEATURE_PARALLEL_GC
-        gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
-#endif
-
-        /* Get tag of object. */
-        tag = lowtag_of(object);
-
-        /* Allocate space. */
-        new = gc_quick_alloc_large_unboxed(nwords*N_WORD_BYTES);
-
-        /* Copy the object. */
-        memcpy(new,native_pointer(object),nwords*N_WORD_BYTES);
-
-        /* Return Lisp pointer of new object. */
-        return ((lispobj) new) | tag;
+    } else {
+        return copy_unboxed_object(object, header, nwords);
     }
 }
-
-
-
 
-
 /*
  * code and code-related objects
  */
-/*
-static lispobj trans_fun_header(lispobj object);
-static lispobj trans_boxed(lispobj object);
-*/
 
 /* Scan a x86 compiled code object, looking for possible fixups that
  * have been missed after a move.
@@ -1975,18 +1906,16 @@ gencgc_apply_code_fixups(struct code *old_code, struct code *new_code)
 
 
 static lispobj
-trans_boxed_large(lispobj object)
+trans_boxed_large(lispobj object, lispobj header)
 {
-    lispobj header;
     unsigned long length;
 
     gc_assert(is_lisp_pointer(object));
 
-    header = *((lispobj *) native_pointer(object));
     length = HeaderValue(header) + 1;
     length = CEILING(length, 2);
 
-    return copy_large_object(object, length);
+    return copy_large_object(object, header, length);
 }
 
 /* Doesn't seem to be used, delete it after the grace period. */
@@ -2151,13 +2080,13 @@ scav_lutex(lispobj *where, lispobj object)
 }
 
 static lispobj
-trans_lutex(lispobj object)
+trans_lutex(lispobj object, lispobj header)
 {
     struct lutex *lutex = (struct lutex *) native_pointer(object);
     lispobj copied;
     size_t words = CEILING(sizeof(struct lutex)/sizeof(lispobj), 2);
     gc_assert(is_lisp_pointer(object));
-    copied = copy_object_OLD(object, words);
+    copied = copy_object(object, header, words);
 
 #ifdef LISP_FEATURE_PARALLEL_GC
     if (in_parallel_gc)
@@ -3096,7 +3025,7 @@ static struct new_area new_areas_1[NUM_NEW_AREAS];
 static struct new_area new_areas_2[NUM_NEW_AREAS];
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-int n_gc_threads = 2;
+int n_gc_threads = 20;
 __thread int gc_thread_id;
 static __thread long pages_scavenged;
 int *scav_count;
