@@ -1483,9 +1483,8 @@ copy_large_object(lispobj object, lispobj header, long nwords)
         add_new_area(first_page,0,nwords*N_WORD_BYTES);
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-        gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
-
         gc_spin_unlock(native_pointer(object), header);
+        gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
 #endif
 
         return object;
@@ -1601,9 +1600,8 @@ copy_large_unboxed_object(lispobj object, lispobj header, long nwords)
         bytes_allocated -= bytes_freed;
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-        gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
-
         gc_spin_unlock(native_pointer(object), header);
+        gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
 #endif
         return object;
 

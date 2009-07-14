@@ -139,9 +139,12 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
     new[0] = header;
 #endif
 
-    /* Set forwarding pointer. */
+    /* Set forwarding pointer. Except if we're dealing with code,
+     * which case trans_code() will set the FP after doing some fixups
+     * required for the parallel GC. */
     new_lispobj = make_lispobj(new, tag);
-    set_forwarding_pointer(native_pointer(object), new_lispobj);
+    if (page_type_flag != CODE_PAGE_FLAG)
+        set_forwarding_pointer(native_pointer(object), new_lispobj);
 
     return new_lispobj;
 }
@@ -391,6 +394,19 @@ trans_code(struct code *code, lispobj header)
         nfheaderl = fheaderl + displacement;
         nfheaderp = (struct simple_fun *) native_pointer(nfheaderl);
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+        /* We need to reconstruct the fun header, because some of the
+         * function headers might have been locked when the code
+         * object was being copied. */
+        {
+            pointer_sized_uint_t offset =
+                ((pointer_sized_uint_t) nfheaderp -
+                 (pointer_sized_uint_t) new_code) / N_WORD_BYTES;
+            nfheaderp->header =
+                offset << N_WIDETAG_BITS | SIMPLE_FUN_HEADER_WIDETAG;
+        }
+#endif
+
 #ifdef DEBUG_CODE_GC
         printf("fheaderp->header (at %x) <- %x\n", &fheaderp->header, nfheaderl);
 #endif
@@ -413,6 +429,18 @@ trans_code(struct code *code, lispobj header)
         fheaderl = fheaderp->next;
         prev_pointer = &nfheaderp->next;
     }
+
+    /* We set the forwarding pointer here, only after making sure the
+     * new copy doesn't contain any TRANS_LOCK_MAGIC words that'll
+     * trip up the newspace scavenge. This is of course only
+     * applicable to the parallel GC.
+     *
+     * NB: the lowtag is bogus; "other pointers" pointing to code
+     * headers are only created here, and should not survive after the
+     * GC. */
+    set_forwarding_pointer((lispobj *) code,
+                           make_lispobj(new_code, OTHER_POINTER_LOWTAG));
+
 #ifdef LISP_FEATURE_GENCGC
     /* Cheneygc doesn't need this os_flush_icache, it flushes the whole
        spaces once when all copying is done. */
@@ -431,7 +459,7 @@ trans_code(struct code *code, lispobj header)
 static lispobj
 maybe_trans_parent_code(lispobj object, lispobj header)
 {
-    lispobj code_header, ncode, copy;
+    lispobj code_header, copy, ncode;
     unsigned long offset;
     struct code *code;
 
@@ -459,17 +487,19 @@ maybe_trans_parent_code(lispobj object, lispobj header)
     code_header = code->header;
 #endif
 
-    ncode = make_lispobj(trans_code(code, code_header), OTHER_POINTER_LOWTAG);
+    ncode = (lispobj) trans_code(code, code_header);
+
+    /* parallel GC note: trans_code() takes care of cleaning up the
+     * the TRANS_LOCK_MAGIC word in the new copy of the code
+     * object. */
 
 set_fp:
+    /* NB: ncode either came from the return value of trans_code() or
+     * via a forwarding pointer. In both cases ncode is slightly bogus
+     * because in actual lisp code nothing points directly to a code
+     * header, therefore there's no appropriate lowtag. */
     copy = ((ncode & ~LOWTAG_MASK) + offset) | lowtag_of(object);
     set_forwarding_pointer(native_pointer(object), copy);
-
-#ifdef LISP_FEATURE_PARALLEL_GC
-    /* The TRANS_LOCK_MAGIC was copied over to the new code object, so
-     * we need to copy the header ourselves now. */
-    *native_pointer(copy) = header;
-#endif
 
     return copy;
 }
