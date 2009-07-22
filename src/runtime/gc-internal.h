@@ -129,27 +129,16 @@ static inline void *
 gc_general_alloc(long nbytes, int page_type_flag, int quick_p)
 {
     struct alloc_region *my_region;
-    void *ptr;
 
     if (UNBOXED_PAGE_FLAG == page_type_flag) {
         my_region = &unboxed_region;
-//#ifdef LISP_FEATURE_PARALLEL_GC
-//        gc_lose_unless(0 == thread_mutex_lock(&allocation_lock));
-//#endif
     } else if (BOXED_PAGE_FLAG & page_type_flag) {
         my_region = &boxed_region;
     } else {
         lose("bad page type flag: %d", page_type_flag);
     }
 
-    ptr = gc_alloc_with_region(nbytes, page_type_flag, my_region, quick_p);
-
-//#ifdef LISP_FEATURE_PARALLEL_GC
-//    if (UNBOXED_PAGE_FLAG == page_type_flag)
-//        gc_lose_unless(0 == thread_mutex_unlock(&allocation_lock));
-//#endif
-
-    return ptr;
+    return gc_alloc_with_region(nbytes, page_type_flag, my_region, quick_p);
 }
 #else
 extern void *gc_general_alloc(long nbytes,int page_type_flag,int quick_p);

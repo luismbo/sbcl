@@ -1323,6 +1323,10 @@ gc_alloc_with_region(long nbytes, int page_type_flag,
     if (nbytes >= large_object_size)
         return gc_alloc_large(nbytes, page_type_flag, my_region);
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+    gc_assert(!in_parallel_gc || quick_p == ALLOC_QUICK);
+#endif
+
     /* Check whether there is room in the current alloc region. */
     new_free_pointer = my_region->free_pointer + nbytes;
 

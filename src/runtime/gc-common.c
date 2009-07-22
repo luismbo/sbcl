@@ -185,7 +185,9 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
     /* At this point new[0] contains TRANS_LOCK_MAGIC instead of the
      * object's header, fix that. */
     new[0] = header;
+#endif
 
+#ifdef GC_CHECK_REGION_OPENNESS
     if (nbytes < large_object_size)
         gc_assert(inside_open_region_p(new));
 #endif
@@ -289,9 +291,9 @@ scavenge_pointer(lispobj *where, lispobj object)
 
         unmovable = 0;
 
-        pthread_mutex_lock(&free_pages_lock);
-        gc_assert(from_space_p(object));
-        pthread_mutex_unlock(&free_pages_lock);
+        //pthread_mutex_lock(&free_pages_lock);
+        //gc_assert(from_space_p(object));
+        //pthread_mutex_unlock(&free_pages_lock);
 
         switch (lowtag_of(object)) {
         case INSTANCE_POINTER_LOWTAG:
@@ -307,19 +309,7 @@ scavenge_pointer(lispobj *where, lispobj object)
         default: gc_abort();
         }
 
-        header = gc_spin_lock(ptr, hint);
-
-        pthread_mutex_lock(&free_pages_lock);
-        gc_assert(from_space_p(object));
-        pthread_mutex_unlock(&free_pages_lock);
-
-        //if (!from_space_p(object)) {
-            /* The object was locked by copy_large_object() (or its
-             * unboxed version) and its pages were moved into newspace
-             * without installing a forwarding pointer. Leave it alone. */
-        //    gc_spin_unlock(ptr, header);
-        //    return;
-        //}
+        header = gc_spin_lock(ptr);
 
         /* Check for a forwarding pointer again. It might have been
          * installed by another thread before we acquired the lock. */
@@ -375,10 +365,13 @@ scavenge(lispobj *start, long n_words)
          object_ptr < end;
          object_ptr += n_words_scavenged) {
 
-        gc_assert(!inside_open_region_p(object_ptr));
         lispobj object = *object_ptr;
+#ifdef GC_CHECK_REGION_OPENNESS
+        gc_assert(!inside_open_region_p(object_ptr));
+#endif
 
         // tmp
+        /*
         if (widetag_of(object) == TRANS_LOCK_MAGIC) {
             lispobj new_object;
             pthread_mutex_lock(&free_pages_lock);
@@ -386,6 +379,7 @@ scavenge(lispobj *start, long n_words)
             pthread_mutex_unlock(&free_pages_lock);
             gc_abort();
         }
+        */
 
 #ifdef LISP_FEATURE_GENCGC
 /*
@@ -443,14 +437,6 @@ If you can reproduce this warning, please send a bug report\n\
             /* It's a fixnum: really easy.. */
             n_words_scavenged = 1;
         } else {
-
-            /*
-            if (object == TRANS_LOCK_MAGIC &&
-                inside_open_region_p(object_ptr)) {
-                puts("trying to scavenge locked object inside open region");
-            }
-            */
-
             /* It's some sort of header object or another. */
             n_words_scavenged =
                 (scavtab[widetag_of(object)])(object_ptr, object);
@@ -603,7 +589,7 @@ maybe_trans_parent_code(lispobj object, lispobj header)
     }
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-    code_header = gc_spin_lock(&code->header, 2);
+    code_header = gc_spin_lock(&code->header);
     if (forwarding_pointer_p(code_header)) {
         gc_spin_unlock(&code->header, code_header);
         ncode = forwarding_pointer_value((lispobj *) code);
@@ -797,7 +783,7 @@ trans_list(lispobj object, lispobj first_car)
             break;
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-        cadr = gc_spin_lock(&cdr_cons->car, 3);
+        cadr = gc_spin_lock(&cdr_cons->car);
 
         if (forwarding_pointer_p(cadr)) {
             gc_spin_unlock(&cdr_cons->car, cadr);
@@ -1861,7 +1847,7 @@ get_array_data (lispobj array, int widetag, unsigned long *length)
         return NULL;
     }
 #else
-    lispobj header, *data, *array_ptr;
+    lispobj header, *data = NULL, *array_ptr;
     boolean locked;
 
     if (!is_lisp_pointer(array)) {
@@ -1874,7 +1860,7 @@ get_array_data (lispobj array, int widetag, unsigned long *length)
     array_ptr = native_pointer(array);
 #ifdef LISP_FEATURE_PARALLEL_GC
     if (!large_unmovable_vector_p(array, *array_ptr) && from_space_p(array)) {
-        header = gc_spin_lock(array_ptr, 4);
+        header = gc_spin_lock(array_ptr);
         locked = 1;
     } else {
         header = *array_ptr;
@@ -1921,13 +1907,13 @@ static void
 scav_hash_table_entries (struct hash_table *hash_table)
 {
     lispobj *kv_vector;
-    unsigned long kv_length;
+    unsigned long kv_length = 0;
     lispobj *index_vector;
-    unsigned long length;
+    unsigned long length = 0;
     lispobj *next_vector;
-    unsigned long next_vector_length;
+    unsigned long next_vector_length = 0;
     lispobj *hash_vector;
-    unsigned long hash_vector_length;
+    unsigned long hash_vector_length = 0;
     lispobj empty_symbol;
     lispobj weakness = hash_table->weakness;
     unsigned long i;
