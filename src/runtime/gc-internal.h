@@ -122,8 +122,8 @@ gc_alloc_with_region(long nbytes,int page_type_flag, struct alloc_region *my_reg
 extern pthread_mutex_t allocation_lock;
 
 // tmp
-extern __thread int gc_thread_id;
-extern int in_parallel_gc;
+//extern __thread int gc_thread_id;
+extern boolean in_parallel_gc;
 
 static inline void *
 gc_general_alloc(long nbytes, int page_type_flag, int quick_p)
@@ -131,7 +131,11 @@ gc_general_alloc(long nbytes, int page_type_flag, int quick_p)
     struct alloc_region *my_region;
 
     if (UNBOXED_PAGE_FLAG == page_type_flag) {
+#ifdef LISP_FEATURE_PARALLEL_GC
+        my_region = in_parallel_gc ? &gc_only_unboxed_region : &unboxed_region;
+#else
         my_region = &unboxed_region;
+#endif
     } else if (BOXED_PAGE_FLAG & page_type_flag) {
         my_region = &boxed_region;
     } else {
@@ -161,19 +165,7 @@ copy_object(lispobj object, lispobj header, long nwords)
 static inline lispobj
 copy_unboxed_object(lispobj object, lispobj header, long nwords)
 {
-    lispobj copy;
-
-#ifdef LISP_FEATURE_PARALLEL_GC
-    gc_lose_unless(0 == thread_mutex_lock(&allocation_lock));
-#endif
-
-    copy = gc_general_copy_object(object, header, nwords, UNBOXED_PAGE_FLAG);
-
-#ifdef LISP_FEATURE_PARALLEL_GC
-    gc_lose_unless(0 == thread_mutex_unlock(&allocation_lock));
-#endif
-
-    return copy;
+    return gc_general_copy_object(object, header, nwords, UNBOXED_PAGE_FLAG);
 }
 
 static inline lispobj

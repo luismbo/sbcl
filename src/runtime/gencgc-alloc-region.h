@@ -24,6 +24,7 @@ struct alloc_region {
 #endif
 
 extern MAYBE_THREAD_LOCAL struct alloc_region boxed_region;
+extern MAYBE_THREAD_LOCAL struct alloc_region gc_only_unboxed_region;
 extern struct alloc_region unboxed_region;
 extern generation_index_t from_space, new_space;
 extern struct weak_pointer *weak_pointers;

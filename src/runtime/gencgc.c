@@ -58,7 +58,7 @@
 
 #ifdef LISP_FEATURE_PARALLEL_GC
 pthread_mutex_t hammer_locks[N_LOCKS];
-int in_parallel_gc = 0;
+boolean in_parallel_gc = 0;
 int active_gc_threads;
 #endif
 
@@ -634,9 +634,16 @@ zero_dirty_pages(page_index_t start, page_index_t end) {
  * write-protecting. */
 
 /* We are only using two regions at present. Both are for the current
- * newspace generation. */
+ * newspace generation.
+ *
+ * The parallel GC uses two regions per-thread: boxed_region and
+ * gc_only_unboxed_region. Both only used during GC and not used from
+ * the Lisp side. */
 MAYBE_THREAD_LOCAL struct alloc_region boxed_region;
 struct alloc_region unboxed_region;
+#ifdef LISP_FEATURE_PARALLEL_GC
+MAYBE_THREAD_LOCAL struct alloc_region gc_only_unboxed_region;
+#endif
 
 /* The generation currently being allocated to. */
 static generation_index_t gc_alloc_generation;
@@ -1374,7 +1381,7 @@ gc_quick_alloc(long nbytes)
 static inline void *
 gc_quick_alloc_large(long nbytes)
 {
-    return gc_general_alloc(nbytes, BOXED_PAGE_FLAG ,ALLOC_QUICK);
+    return gc_general_alloc(nbytes, BOXED_PAGE_FLAG, ALLOC_QUICK);
 }
 
 static inline void *
@@ -3205,8 +3212,10 @@ gc_thread_fn(void *argp)
 
     gc_thread_id = args->id;
     gc_set_region_empty(&boxed_region);
+    gc_set_region_empty(&gc_only_unboxed_region);
     scavenge_newspace_generation_one_scan_aux(args->generation);
     gc_alloc_update_page_tables(BOXED_PAGE_FLAG, &boxed_region);
+    gc_alloc_update_page_tables(UNBOXED_PAGE_FLAG, &gc_only_unboxed_region);
 
     return NULL;
 }
