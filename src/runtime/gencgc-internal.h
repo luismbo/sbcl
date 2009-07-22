@@ -172,26 +172,46 @@ xchg(lispobj *dest, lispobj value)
 extern unsigned long trans_lock_spins;
 #endif
 
+//tmp
+#include "gc-internal.h"
+
 static inline lispobj
-gc_spin_lock(lispobj *ptr)
+gc_spin_lock(lispobj *ptr, pointer_sized_uint_t id)
 {
     lispobj header;
+
+    //tmp
+    lispobj magic = (id << N_WIDETAG_BITS) | TRANS_LOCK_MAGIC;
+
 spin:
-    header = xchg(ptr, TRANS_LOCK_MAGIC);
-    if (header == TRANS_LOCK_MAGIC) {
+    header = xchg(ptr, magic/*TRANS_LOCK_MAGIC*/);
+    //if (header == TRANS_LOCK_MAGIC) {
+    if (widetag_of(header) == TRANS_LOCK_MAGIC) {
 #if PROF_TRANS_LOCK_SPINS
         trans_lock_spins++;
 #endif
         goto spin;
     }
+
+    gc_assert(from_space_p((lispobj) ptr));
+
     return header;
 }
 
+
+extern pthread_mutex_t free_pages_lock;
+
 static inline void
-gc_spin_unlock(lispobj *ptr, lispobj header) {
+gc_spin_unlock(lispobj *ptr, lispobj header)
+{
     COMPILER_BARRIER;
     *ptr = header;
+    pthread_mutex_lock(&free_pages_lock);
+    gc_assert(from_space_p((lispobj) ptr));
+    pthread_mutex_unlock(&free_pages_lock);
 }
+
+
 #endif /* LISP_FEATURE_PARALLEL_GC */
 
 #endif

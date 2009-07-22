@@ -24,10 +24,12 @@ enum {
     SCAVENGE,
     ALLOCATION,
     STEAL_BLOCKS,
-    COPY_LOCK,
+    LARGE_COPY_LOCK,
     NEW_AREAS,
     TRANS_LUTEX,
     WEAK_PTRS,
+    WEAK_HASH_TABLES,
+    COPY_UNBOXED,
     N_LOCKS
 };
 
@@ -119,6 +121,10 @@ gc_alloc_with_region(long nbytes,int page_type_flag, struct alloc_region *my_reg
 
 extern pthread_mutex_t allocation_lock;
 
+// tmp
+extern __thread int gc_thread_id;
+extern int in_parallel_gc;
+
 static inline void *
 gc_general_alloc(long nbytes, int page_type_flag, int quick_p)
 {
@@ -127,9 +133,9 @@ gc_general_alloc(long nbytes, int page_type_flag, int quick_p)
 
     if (UNBOXED_PAGE_FLAG == page_type_flag) {
         my_region = &unboxed_region;
-#ifdef LISP_FEATURE_PARALLEL_GC
-        gc_lose_unless(0 == thread_mutex_lock(&allocation_lock));
-#endif
+//#ifdef LISP_FEATURE_PARALLEL_GC
+//        gc_lose_unless(0 == thread_mutex_lock(&allocation_lock));
+//#endif
     } else if (BOXED_PAGE_FLAG & page_type_flag) {
         my_region = &boxed_region;
     } else {
@@ -138,10 +144,10 @@ gc_general_alloc(long nbytes, int page_type_flag, int quick_p)
 
     ptr = gc_alloc_with_region(nbytes, page_type_flag, my_region, quick_p);
 
-#ifdef LISP_FEATURE_PARALLEL_GC
-    if (UNBOXED_PAGE_FLAG == page_type_flag)
-        gc_lose_unless(0 == thread_mutex_unlock(&allocation_lock));
-#endif
+//#ifdef LISP_FEATURE_PARALLEL_GC
+//    if (UNBOXED_PAGE_FLAG == page_type_flag)
+//        gc_lose_unless(0 == thread_mutex_unlock(&allocation_lock));
+//#endif
 
     return ptr;
 }
@@ -166,7 +172,19 @@ copy_object(lispobj object, lispobj header, long nwords)
 static inline lispobj
 copy_unboxed_object(lispobj object, lispobj header, long nwords)
 {
-    return gc_general_copy_object(object, header, nwords, UNBOXED_PAGE_FLAG);
+    lispobj copy;
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+    gc_lose_unless(0 == thread_mutex_lock(&allocation_lock));
+#endif
+
+    copy = gc_general_copy_object(object, header, nwords, UNBOXED_PAGE_FLAG);
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+    gc_lose_unless(0 == thread_mutex_unlock(&allocation_lock));
+#endif
+
+    return copy;
 }
 
 static inline lispobj
