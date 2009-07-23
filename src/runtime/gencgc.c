@@ -3283,9 +3283,11 @@ scavenge_newspace_generation_one_scan(generation_index_t gen)
             FSHOW((stderr, "/joined GC thread #%d (tid %ld)\n", i, th[i]));
     }
 
+    /*
     for (i = 0; i < page_table_pages; i++)
         pthread_mutex_destroy(&page_mutexes[i]);
     free(page_mutexes);
+    */
     free(scav_count);
 
     gc_assert(active_gc_threads == 0);

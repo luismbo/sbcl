@@ -56,7 +56,7 @@ size_t dynamic_space_size = DEFAULT_DYNAMIC_SPACE_SIZE;
 size_t thread_control_stack_size = DEFAULT_CONTROL_STACK_SIZE;
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-__thread page_index_t holding_scavenge_lock = -1;
+//__thread page_index_t holding_scavenge_lock = -1;
 extern int in_parallel_gc;
 extern pthread_mutex_t free_pages_lock;
 extern __thread int gc_thread_id;
@@ -293,7 +293,7 @@ scavenge_pointer(lispobj *where, lispobj object)
 #ifdef LISP_FEATURE_PARALLEL_GC
     /* explain why we don't spin for large objects */
     if (!large_unmovable_vector_p(object, header)) {
-        pointer_sized_uint_t hint = 1;
+        //pointer_sized_uint_t hint = 1;
 
         unmovable = 0;
 
@@ -301,6 +301,7 @@ scavenge_pointer(lispobj *where, lispobj object)
         //gc_assert(from_space_p(object));
         //pthread_mutex_unlock(&free_pages_lock);
 
+        /*
         switch (lowtag_of(object)) {
         case INSTANCE_POINTER_LOWTAG:
             //hint = 10;
@@ -314,6 +315,7 @@ scavenge_pointer(lispobj *where, lispobj object)
         case OTHER_POINTER_LOWTAG: hint = 13; break;
         default: gc_abort();
         }
+        */
 
         header = gc_spin_lock(ptr);
 
@@ -531,10 +533,13 @@ trans_code(struct code *code, lispobj header)
      *
      * NB: the lowtag is bogus; "other pointers" pointing to code
      * headers are only created here, and should not survive after the
-     * GC. */
+     * GC.
+     *
+     * FIXME: I don't think this is necessary. FIXME. */
     set_forwarding_pointer((lispobj *) code,
                            make_lispobj(new_code, OTHER_POINTER_LOWTAG));
 #ifdef LISP_FEATURE_PARALLEL_GC
+    /* but this probably is. */
     if (nwords*N_WORD_BYTES >= large_object_size)
         UNLOCK(LARGE_COPY_LOCK);
 #endif
@@ -595,7 +600,9 @@ set_fp:
     /* NB: ncode either came from the return value of trans_code() or
      * via a forwarding pointer. In both cases ncode is slightly bogus
      * because in actual lisp code nothing points directly to a code
-     * header, therefore there's no appropriate lowtag. */
+     * header, therefore there's no appropriate lowtag.
+     *
+     * FIXME: that's what pkhuong said, but is it really true? */
     copy = ((ncode & ~LOWTAG_MASK) + offset) | lowtag_of(object);
     set_forwarding_pointer(native_pointer(object), copy);
 
