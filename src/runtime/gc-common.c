@@ -85,8 +85,8 @@ forwarding_pointer_value(lispobj *pointer)
 static inline void
 set_forwarding_pointer(lispobj *pointer, lispobj newspace_copy)
 {
-    gc_assert(!forwarding_pointer_p(*pointer));
 #ifdef LISP_FEATURE_PARALLEL_GC
+    gc_assert(!forwarding_pointer_p(*pointer));
     gc_assert(*pointer == TRANS_LOCK_MAGIC);
 #endif
 
@@ -127,8 +127,10 @@ large_unmovable_vector_p(lispobj object, lispobj header)
 /* For the parallel GC, it is important that open regions are not
  * scavenged. This check inserts some assertions to enforce that
  * invariant. */
+#ifdef LISP_FEATURE_PARALLEL_GC
 #define GC_CHECK_REGION_OPENNESS 1
-#ifdef GC_CHECK_REGION_OPENNESS
+#endif
+#if GC_CHECK_REGION_OPENNESS
 static inline boolean inside_open_region_p(void *ptr)
 {
     page_index_t idx = find_page_index(ptr);
@@ -158,7 +160,9 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
 {
     int tag;
     lispobj *new, new_lispobj;
+#ifdef LISP_FEATURE_PARALLEL_GC
     long nbytes = nwords*N_WORD_BYTES;
+#endif
 
     gc_assert(is_lisp_pointer(object));
     gc_assert(from_space_p(object));
@@ -187,7 +191,7 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
     new[0] = header;
 #endif
 
-#ifdef GC_CHECK_REGION_OPENNESS
+#if GC_CHECK_REGION_OPENNESS
     if (nbytes < large_object_size)
         gc_assert(inside_open_region_p(new));
 #endif
@@ -267,7 +271,9 @@ static inline void
 scavenge_pointer(lispobj *where, lispobj object)
 {
     lispobj *ptr, header, copy;
+#ifdef LISP_FEATURE_PARALLEL_GC
     boolean unmovable = 1;
+#endif
 
     /* If it points somewhere other than oldspace. Leave it alone. */
     if (!from_space_p(object))
@@ -366,39 +372,17 @@ scavenge(lispobj *start, long n_words)
          object_ptr += n_words_scavenged) {
 
         lispobj object = *object_ptr;
-#ifdef GC_CHECK_REGION_OPENNESS
+#if GC_CHECK_REGION_OPENNESS
         gc_assert(!inside_open_region_p(object_ptr));
 #endif
 
-        // tmp
-        /*
-        if (widetag_of(object) == TRANS_LOCK_MAGIC) {
-            lispobj new_object;
-            pthread_mutex_lock(&free_pages_lock);
-            new_object = *object_ptr;
-            pthread_mutex_unlock(&free_pages_lock);
-            gc_abort();
-        }
-        */
-
-#ifdef LISP_FEATURE_GENCGC
-/*
-        boolean fail = widetag_of(object) == TRANS_LOCK_MAGIC;
-
-        while (object == TRANS_LOCK_MAGIC) {
-            sleep(0);
-            object = *object_ptr;
-        }
-
-        if (fail)
-            object = TRANS_LOCK_MAGIC;
-*/
-        //tmp
-        //gc_assert_verbose(object != TRANS_LOCK_MAGIC,
+#ifdef LISP_FEATURE_PARALLEL_GC
         gc_assert_verbose(widetag_of(object) != TRANS_LOCK_MAGIC,
                           "Found transport lock in scavenge: %p\n",
                           object_ptr);
+#endif
 
+#ifdef LISP_FEATURE_GENCGC
         if (forwarding_pointer_p(object))
             lose("unexpect forwarding pointer in scavenge: "
                  "%p, start=%p, n=%l\n", object_ptr, start, n_words);
@@ -550,8 +534,10 @@ trans_code(struct code *code, lispobj header)
      * GC. */
     set_forwarding_pointer((lispobj *) code,
                            make_lispobj(new_code, OTHER_POINTER_LOWTAG));
+#ifdef LISP_FEATURE_PARALLEL_GC
     if (nwords*N_WORD_BYTES >= large_object_size)
         UNLOCK(LARGE_COPY_LOCK);
+#endif
 
 #ifdef LISP_FEATURE_GENCGC
     /* Cheneygc doesn't need this os_flush_icache, it flushes the whole
@@ -1848,7 +1834,9 @@ get_array_data (lispobj array, int widetag, unsigned long *length)
     }
 #else
     lispobj header, *data = NULL, *array_ptr;
+#ifdef LISP_FEATURE_PARALLEL_GC
     boolean locked;
+#endif
 
     if (!is_lisp_pointer(array)) {
         puts("/array is not a lisp pointer");
@@ -2045,10 +2033,14 @@ scav_vector (lispobj *where, lispobj object)
          * weak_hash_tables (if it's not there already) for the weak
          * object phase. */
         if (hash_table->next_weak_hash_table == NIL) {
+#ifdef LISP_FEATURE_PARALLEL_GC
             LOCK(WEAK_HASH_TABLES);
+#endif
             hash_table->next_weak_hash_table = (lispobj)weak_hash_tables;
             weak_hash_tables = hash_table;
+#ifdef LISP_FEATURE_PARALLEL_GC
             UNLOCK(WEAK_HASH_TABLES);
+#endif
         }
     }
 
@@ -2192,7 +2184,7 @@ gc_init_tables(void)
     {
         pthread_mutexattr_t attr;
         pthread_mutexattr_init(&attr);
-        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE_NP);
+        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
 
         for (i = 0; i < N_LOCKS; i++)
             pthread_mutex_init(&hammer_locks[i], &attr);

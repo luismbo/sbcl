@@ -356,7 +356,8 @@ page_index_t last_free_page;
  * >1 thread at a time and must be thread-safe.  This lock must be
  * seized before all accesses to generations[] or to parts of
  * page_table[] that other threads may want to see */
-pthread_mutex_t free_pages_lock = PTHREAD_MUTEX_INITIALIZER;
+//pthread_mutex_t free_pages_lock = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t free_pages_lock;
 /* This lock is used to protect non-thread-local allocation. */
 pthread_mutex_t allocation_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
@@ -860,6 +861,11 @@ add_new_area(page_index_t first_page, size_t offset, size_t size)
     unsigned long new_area_start,c;
     long i;
 
+    //tmp?
+#ifdef LISP_FEATURE_PARALLEL_GC
+    gc_assert(pthread_mutex_lock(&free_pages_lock) == EDEADLK);
+#endif
+
     /* Ignore if full. */
     if (new_areas_index >= NUM_NEW_AREAS)
         return;
@@ -871,11 +877,15 @@ add_new_area(page_index_t first_page, size_t offset, size_t size)
 #ifdef LISP_FEATURE_PARALLEL_GC
         gc_assert(new_areas_ignore_page == current_page);
         // FIXME.
-        if (in_parallel_gc)
-            break;
+        //if (in_parallel_gc)
+        //    break;
+        //gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
 #endif
-        if (first_page > new_areas_ignore_page)
+        if (first_page > new_areas_ignore_page) {
+            //gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
             return;
+        }
+        //gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
         break;
     case 2:
         break;
@@ -3066,7 +3076,7 @@ static struct new_area new_areas_1[NUM_NEW_AREAS];
 static struct new_area new_areas_2[NUM_NEW_AREAS];
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-int n_gc_threads = 20;
+int n_gc_threads = 1;
 __thread int gc_thread_id;
 static __thread long pages_scavenged;
 int *scav_count;
@@ -3102,7 +3112,9 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
            "/starting one full scan of newspace generation %d\n",
            generation));
 
+#ifdef LISP_FEATURE_PARALLEL_GC
     pages_scavenged = 0;
+#endif
 
     for (;;) {
         page_index_t i, last_page;
@@ -3172,9 +3184,9 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
                              + page_table[i].region_start_offset))
                            / N_WORD_BYTES);
 
+#ifdef LISP_FEATURE_PARALLEL_GC
             pages_scavenged += last_page - i;
 
-#ifdef LISP_FEATURE_PARALLEL_GC
             if (in_parallel_gc) {
                 page_index_t p = find_page_index(page_region_start(i));
                 gc_assert(scav_count[p] == 0);
@@ -3220,7 +3232,7 @@ gc_thread_fn(void *argp)
     return NULL;
 }
 
-pthread_mutex_t *page_mutexes;
+//pthread_mutex_t *page_mutexes;
 
 static void
 scavenge_newspace_generation_one_scan(generation_index_t gen)
@@ -3229,17 +3241,19 @@ scavenge_newspace_generation_one_scan(generation_index_t gen)
     pthread_t th[n_gc_threads];
     struct gc_thread_args args[n_gc_threads];
 
+    /*
     page_mutexes = malloc(sizeof(pthread_mutex_t) * page_table_pages);
     {
         pthread_mutexattr_t attr;
         pthread_mutexattr_init(&attr);
-        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE_NP);
+        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_ERRORCHECK);
 
         for (i = 0; i < page_table_pages; i++)
             pthread_mutex_init(&page_mutexes[i], &attr);
 
         pthread_mutexattr_destroy(&attr);
     }
+    */
 
     scav_count = calloc(page_table_pages, sizeof(int));
 
@@ -4754,6 +4768,15 @@ void
 gc_init(void)
 {
     page_index_t i;
+
+    //tmp?
+    {
+        pthread_mutexattr_t attr;
+        pthread_mutexattr_init(&attr);
+        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_ERRORCHECK);
+        pthread_mutex_init(&free_pages_lock, &attr);
+        pthread_mutexattr_destroy(&attr);
+    }
 
     /* Compute the number of pages needed for the dynamic space.
      * Dynamic space size should be aligned on page size. */
