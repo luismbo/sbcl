@@ -640,10 +640,12 @@ zero_dirty_pages(page_index_t start, page_index_t end) {
  * The parallel GC uses two regions per-thread: boxed_region and
  * gc_only_unboxed_region. Both only used during GC and not used from
  * the Lisp side. */
-MAYBE_THREAD_LOCAL struct alloc_region boxed_region;
+struct alloc_region boxed_region;
 struct alloc_region unboxed_region;
+
 #ifdef LISP_FEATURE_PARALLEL_GC
-MAYBE_THREAD_LOCAL struct alloc_region gc_only_unboxed_region;
+__thread struct alloc_region gc_tls_unboxed_region;
+__thread struct alloc_region gc_tls_boxed_region;
 #endif
 
 /* The generation currently being allocated to. */
@@ -3076,7 +3078,7 @@ static struct new_area new_areas_1[NUM_NEW_AREAS];
 static struct new_area new_areas_2[NUM_NEW_AREAS];
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-int n_gc_threads = 1;
+int n_gc_threads = 20;
 __thread int gc_thread_id;
 static __thread long pages_scavenged;
 int *scav_count;
@@ -3130,7 +3132,12 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
         do {
             if (++i >= last_free_page) {
 #ifdef LISP_FEATURE_PARALLEL_GC
-                active_gc_threads--;
+                /* If there won't be any active threads left, we need
+                 * to make sure the final gc_update_page_tables() to
+                 * this thread's private regions are recorded by
+                 * new_areas. */
+                if (0 == --active_gc_threads)
+                    record_new_objects = 2;
                 gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
                 UNLOCK(LARGE_COPY_LOCK);
 #endif
@@ -3223,11 +3230,11 @@ gc_thread_fn(void *argp)
     struct gc_thread_args *args = (struct gc_thread_args *) argp;
 
     gc_thread_id = args->id;
-    gc_set_region_empty(&boxed_region);
-    gc_set_region_empty(&gc_only_unboxed_region);
+    gc_set_region_empty(&gc_tls_boxed_region);
+    gc_set_region_empty(&gc_tls_unboxed_region);
     scavenge_newspace_generation_one_scan_aux(args->generation);
-    gc_alloc_update_page_tables(BOXED_PAGE_FLAG, &boxed_region);
-    gc_alloc_update_page_tables(UNBOXED_PAGE_FLAG, &gc_only_unboxed_region);
+    gc_alloc_update_page_tables(BOXED_PAGE_FLAG, &gc_tls_boxed_region);
+    gc_alloc_update_page_tables(UNBOXED_PAGE_FLAG, &gc_tls_unboxed_region);
 
     return NULL;
 }
@@ -4387,12 +4394,6 @@ garbage_collect_generation(generation_index_t generation, int raise)
      * more objects are moved into the new generation */
     scavenge_newspace_generation(new_space);
 
-    /* FIXME: I tried reenabling this check when debugging unrelated
-     * GC weirdness ca. sbcl-0.6.12.45, and it failed immediately.
-     * Since the current GC code seems to work well, I'm guessing that
-     * this debugging code is just stale, but I haven't tried to
-     * figure it out. It should be figured out and then either made to
-     * work or just deleted. */
 #define RESCAN_CHECK 1 // don't forget to disable this. XXX
 #if RESCAN_CHECK
     /* As a check re-scavenge the newspace once; no new objects should
@@ -4417,7 +4418,7 @@ garbage_collect_generation(generation_index_t generation, int raise)
 
         if (new_bytes_allocated != 0) {
             lose("Rescan of new_space allocated %d more bytes.\n",
-                 bytes_allocated);
+                 new_bytes_allocated);
         }
     }
 #endif

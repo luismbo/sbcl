@@ -132,12 +132,16 @@ gc_general_alloc(long nbytes, int page_type_flag, int quick_p)
 
     if (UNBOXED_PAGE_FLAG == page_type_flag) {
 #ifdef LISP_FEATURE_PARALLEL_GC
-        my_region = in_parallel_gc ? &gc_only_unboxed_region : &unboxed_region;
+        my_region = in_parallel_gc ? &gc_tls_unboxed_region : &unboxed_region;
 #else
         my_region = &unboxed_region;
 #endif
     } else if (BOXED_PAGE_FLAG & page_type_flag) {
+#ifdef LISP_FEATURE_PARALLEL_GC
+        my_region = in_parallel_gc ? &gc_tls_boxed_region : &boxed_region;
+#else
         my_region = &boxed_region;
+#endif
     } else {
         lose("bad page type flag: %d", page_type_flag);
     }
