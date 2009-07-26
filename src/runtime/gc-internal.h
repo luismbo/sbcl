@@ -37,21 +37,12 @@ extern pthread_mutex_t hammer_locks[N_LOCKS];
 
 #define LOCK(x) gc_lose_unless(0 == pthread_mutex_lock(&hammer_locks[x]))
 #define UNLOCK(x) gc_lose_unless(0 == pthread_mutex_unlock(&hammer_locks[x]))
-
-void gc_assert_page_lock_is_held(lispobj);
-
-#else
-#define gc_assert_page_lock_is_held(obj)
 #endif
 
 #include <genesis/simple-fun.h>
 
 /* disabling gc assertions made no discernable difference to GC speed,
- * last I tried it - dan 2003.12.21
- *
- * And it's unsafe to do so while things like gc_assert(0 ==
- * thread_mutex_lock(&allocation_lock)) exist. - MG 2009-01-13
- */
+ * last I tried it - dan 2003.12.21 */
 #define GC_ASSERTIONS 1
 #if GC_ASSERTIONS
 # define gc_assert(ex)                                                 \
@@ -76,6 +67,14 @@ do {                                                                   \
   lose("GC invariant lost, file \"%s\", line %d\n", __FILE__, __LINE__)
 
 #define CEILING(x,y) (((x) + ((y) - 1)) & (~((y) - 1)))
+
+#define GC_ERRORCHECK_MUTEXES 1
+#if GC_ERRORCHECK_MUTEXES
+#define gc_assert_mutex_is_held(mutex)                          \
+    gc_lose_unless(pthread_mutex_lock(mutex) == EDEADLK);
+#else
+#define gc_assert_mutex_is_held(mutex)
+#endif
 
 static inline unsigned long
 NWORDS(unsigned long x, unsigned long n_bits)

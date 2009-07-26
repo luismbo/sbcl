@@ -171,7 +171,7 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
 #ifdef LISP_FEATURE_PARALLEL_GC
     gc_assert(*native_pointer(object) == TRANS_LOCK_MAGIC);
 
-    if (nbytes >= large_object_size)
+    if (nbytes >= large_object_size && page_type_flag == CODE_PAGE_FLAG)
         LOCK(LARGE_COPY_LOCK);
 #endif
 
@@ -192,8 +192,33 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
 #endif
 
 #if GC_CHECK_REGION_OPENNESS
-    if (nbytes < large_object_size)
+    //if (nbytes < large_object_size)
+    if (in_parallel_gc && (page_type_flag & BOXED_PAGE_FLAG))
         gc_assert(inside_open_region_p(new));
+#endif
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+    if (in_parallel_gc && nbytes >= large_object_size
+        && (page_type_flag & BOXED_PAGE_FLAG)) {
+        long i;
+        long npages = CEILING(nbytes, PAGE_BYTES)/PAGE_BYTES;
+        page_index_t first_page = find_page_index(new);
+        gc_assert(page_address(first_page) == new);
+
+        //printf("/copy_object() got large boxed object\n");
+        for (i = 0; i < npages; i++) {
+            page_index_t idx = first_page + i;
+
+            gc_assert(page_table[idx].allocated & OPEN_REGION_PAGE_FLAG);
+            gc_assert(page_table[idx].bytes_used == 0);
+
+            page_table[idx].allocated &= ~OPEN_REGION_PAGE_FLAG;
+            page_table[idx].bytes_used =
+                i == npages-1 ? nbytes % PAGE_BYTES : PAGE_BYTES;
+
+            //printf("//page.bytes_used = %d\n", page_table[idx].bytes_used);
+        }
+    }
 #endif
 
     /* Set forwarding pointer. Except if we're dealing with code,
@@ -203,10 +228,10 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
     new_lispobj = make_lispobj(new, tag);
     if (page_type_flag != CODE_PAGE_FLAG) {
         set_forwarding_pointer(native_pointer(object), new_lispobj);
-#ifdef LISP_FEATURE_PARALLEL_GC
-        if (nbytes >= large_object_size)
-            UNLOCK(LARGE_COPY_LOCK);
-#endif
+//#ifdef LISP_FEATURE_PARALLEL_GC
+//        if (nbytes >= large_object_size)
+//            UNLOCK(LARGE_COPY_LOCK);
+//#endif
     }
 
     return new_lispobj;
