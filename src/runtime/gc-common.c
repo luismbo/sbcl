@@ -141,6 +141,38 @@ static inline boolean inside_open_region_p(void *ptr)
 }
 #endif
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+void add_new_area(page_index_t first_page, size_t offset, size_t size);
+
+static inline void
+close_large_open_region(void *object, long nbytes)
+{
+    long i;
+    long npages = CEILING(nbytes, PAGE_BYTES)/PAGE_BYTES;
+    page_index_t first_page = find_page_index(object);
+
+    gc_assert(page_address(first_page) == object);
+    gc_assert(page_table[first_page].large_object);
+
+    gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
+
+    for (i = 0; i < npages; i++) {
+        page_index_t idx = first_page + i;
+
+        gc_assert(page_table[idx].allocated & OPEN_REGION_PAGE_FLAG);
+        gc_assert(page_table[idx].bytes_used == 0);
+
+        page_table[idx].allocated &= ~OPEN_REGION_PAGE_FLAG;
+        page_table[idx].bytes_used =
+            i == npages-1 ? nbytes % PAGE_BYTES : PAGE_BYTES;
+    }
+
+    add_new_area(first_page, 0, nbytes);
+
+    gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
+}
+#endif
+
 long (*scavtab[256])(lispobj *where, lispobj object);
 lispobj (*transother[256])(lispobj object, lispobj header);
 long (*sizetab[256])(lispobj *where);
@@ -160,9 +192,7 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
 {
     int tag;
     lispobj *new, new_lispobj;
-#ifdef LISP_FEATURE_PARALLEL_GC
     long nbytes = nwords*N_WORD_BYTES;
-#endif
 
     gc_assert(is_lisp_pointer(object));
     gc_assert(from_space_p(object));
@@ -170,16 +200,13 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
 
 #ifdef LISP_FEATURE_PARALLEL_GC
     gc_assert(*native_pointer(object) == TRANS_LOCK_MAGIC);
-
-    if (nbytes >= large_object_size && page_type_flag == CODE_PAGE_FLAG)
-        LOCK(LARGE_COPY_LOCK);
 #endif
 
     /* Get tag of object. */
     tag = lowtag_of(object);
 
     /* Allocate space. */
-    new = gc_general_alloc(nwords*N_WORD_BYTES, page_type_flag, ALLOC_QUICK);
+    new = gc_general_alloc(nbytes, page_type_flag, ALLOC_QUICK);
 
     /* Copy the object. */
     //memcpy(new+1, native_pointer(object)+1, (nwords-1)*N_WORD_BYTES);
@@ -191,33 +218,29 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
     new[0] = header;
 #endif
 
+
+//  TODO: enable this.
+#if 0
+#ifdef LISP_FEATURE_PARALLEL_GC
+    /* At this point the object's header word is holding
+     * TRANS_LOCK_MAGIC so, we need to copy it manually. */
+    new[0] = header;
+    memcpy(new+1, native_pointer(object), nbytes - N_WORD_BYTES);
+#else
+    memcpy(new, native_pointer(object), nbytes);
+#endif
+#endif
+
 #if GC_CHECK_REGION_OPENNESS
-    //if (nbytes < large_object_size)
     if (in_parallel_gc && (page_type_flag & BOXED_PAGE_FLAG))
         gc_assert(inside_open_region_p(new));
 #endif
 
 #ifdef LISP_FEATURE_PARALLEL_GC
     if (in_parallel_gc && nbytes >= large_object_size
-        && (page_type_flag & BOXED_PAGE_FLAG)) {
-        long i;
-        long npages = CEILING(nbytes, PAGE_BYTES)/PAGE_BYTES;
-        page_index_t first_page = find_page_index(new);
-        gc_assert(page_address(first_page) == new);
-
-        //printf("/copy_object() got large boxed object\n");
-        for (i = 0; i < npages; i++) {
-            page_index_t idx = first_page + i;
-
-            gc_assert(page_table[idx].allocated & OPEN_REGION_PAGE_FLAG);
-            gc_assert(page_table[idx].bytes_used == 0);
-
-            page_table[idx].allocated &= ~OPEN_REGION_PAGE_FLAG;
-            page_table[idx].bytes_used =
-                i == npages-1 ? nbytes % PAGE_BYTES : PAGE_BYTES;
-
-            //printf("//page.bytes_used = %d\n", page_table[idx].bytes_used);
-        }
+        && (page_type_flag == BOXED_PAGE_FLAG)) {
+        /* Not for code objects. */
+        close_large_open_region(new, nbytes);
     }
 #endif
 
@@ -225,14 +248,10 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
      * which case trans_code() will set the FP after doing some fixups
      * required for the parallel GC. */
     // FIXME: I don't think this is required.
+    // FIXME: set the FP sooner.
     new_lispobj = make_lispobj(new, tag);
-    if (page_type_flag != CODE_PAGE_FLAG) {
+    if (page_type_flag != CODE_PAGE_FLAG)
         set_forwarding_pointer(native_pointer(object), new_lispobj);
-//#ifdef LISP_FEATURE_PARALLEL_GC
-//        if (nbytes >= large_object_size)
-//            UNLOCK(LARGE_COPY_LOCK);
-//#endif
-    }
 
     return new_lispobj;
 }
@@ -563,24 +582,24 @@ trans_code(struct code *code, lispobj header)
      * FIXME: I don't think this is necessary. FIXME. */
     set_forwarding_pointer((lispobj *) code,
                            make_lispobj(new_code, OTHER_POINTER_LOWTAG));
-#ifdef LISP_FEATURE_PARALLEL_GC
-    /* but this probably is. */
-    if (nwords*N_WORD_BYTES >= large_object_size)
-        UNLOCK(LARGE_COPY_LOCK);
-#endif
 
 #ifdef LISP_FEATURE_GENCGC
     /* Cheneygc doesn't need this os_flush_icache, it flushes the whole
        spaces once when all copying is done. */
     os_flush_icache((os_vm_address_t) (((long *)new_code) + nheader_words),
                     ncode_words * sizeof(long));
-
 #endif
 
 #if defined(LISP_FEATURE_X86) || defined(LISP_FEATURE_X86_64)
     gencgc_apply_code_fixups(code, new_code);
 #endif
 
+    /* FIXME: does this really need to happen this late?
+     * or, rather is it in any way better to do it only now? */
+#ifdef LISP_FEATURE_PARALLEL_GC
+    if (in_parallel_gc && nwords*N_WORD_BYTES >= large_object_size)
+        close_large_open_region(new_code, nwords*N_WORD_BYTES);
+#endif
     return new_code;
 }
 

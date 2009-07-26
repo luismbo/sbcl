@@ -851,7 +851,7 @@ static long new_areas_index;
 long max_new_areas;
 extern page_index_t current_page;
 /* Add a new area to new_areas. */
-static void
+void
 add_new_area(page_index_t first_page, size_t offset, size_t size)
 {
     unsigned long new_area_start,c;
@@ -1114,6 +1114,10 @@ gc_alloc_large(long nbytes, int page_type_flag, struct alloc_region *alloc_regio
     orig_first_page_bytes_used = page_table[first_page].bytes_used;
 
 #ifdef LISP_FEATURE_PARALLEL_GC
+    /* copy_large_object and close_large_boxed_object kind of assume
+     * this. FIXME: check if this a reasonable expectation. It
+     * probably isn't too hard to fix, really, but it'd be nice to
+     * have some sort of test case before I try to do that. */
     gc_assert(page_table[first_page].bytes_used == 0);
 #endif
 
@@ -1140,13 +1144,8 @@ gc_alloc_large(long nbytes, int page_type_flag, struct alloc_region *alloc_regio
         more = 1;
     }
 #ifdef LISP_FEATURE_PARALLEL_GC
-    if (!in_parallel_gc || !(page_type_flag & BOXED_PAGE_FLAG))
+    if (!(in_parallel_gc && (page_type_flag & BOXED_PAGE_FLAG)))
         page_table[first_page].bytes_used = bytes_used;
-    else {
-        //printf("/gc_alloc_large() -- first_page=%ld, last_page=%ld\n",
-        //       first_page, last_page);
-        //printf("//first_page.bytes_used = %lu\n", bytes_used);
-    }
 #else
     page_table[first_page].bytes_used = bytes_used;
 #endif
@@ -1176,11 +1175,8 @@ gc_alloc_large(long nbytes, int page_type_flag, struct alloc_region *alloc_regio
         }
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-        if (!in_parallel_gc || !(page_type_flag & BOXED_PAGE_FLAG))
+        if (!(in_parallel_gc && (page_type_flag & BOXED_PAGE_FLAG)))
             page_table[next_page].bytes_used = bytes_used;
-        else {
-            //printf("//next_page.bytes_used = %lu\n", bytes_used);
-        }
 #else
         page_table[next_page].bytes_used = bytes_used;
 #endif
@@ -1207,8 +1203,12 @@ gc_alloc_large(long nbytes, int page_type_flag, struct alloc_region *alloc_regio
     generations[gc_alloc_generation].bytes_allocated += nbytes;
 
     /* Add the region to the new_areas if requested. */
-    if (BOXED_PAGE_FLAG & page_type_flag)
-        add_new_area(first_page,orig_first_page_bytes_used,nbytes);
+    if ((BOXED_PAGE_FLAG & page_type_flag)
+#ifdef LISP_FEATURE_PARALLEL_GC
+        && !in_parallel_gc
+#endif
+        )
+        add_new_area(first_page, orig_first_page_bytes_used, nbytes);
 
     /* Bump up last_free_page */
     if (last_page+1 > last_free_page) {
@@ -1463,8 +1463,13 @@ copy_large_object(lispobj object, lispobj header, long nwords)
     page_index_t first_page;
 
     gc_assert(is_lisp_pointer(object));
-    /* this assert might fail for the parallel GC */
+#ifndef LISP_FEATURE_PARALLEL_GC
+    /* this assert might fail for the parallel GC, because once we
+     * acquire the free_pages_lock we might find out the another
+     * thread has already moved this potentially large object into
+     * new_space. */
     gc_assert(from_space_p(object));
+#endif
     gc_assert((nwords & 0x01) == 0);
 
     /* Check whether it's in a large object region. */
@@ -3158,10 +3163,9 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
         page_index_t i, last_page;
         int all_wp;
 #ifdef LISP_FEATURE_PARALLEL_GC
-        if (in_parallel_gc) {
-            LOCK(LARGE_COPY_LOCK);
+        if (in_parallel_gc)
             gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
-        }
+
         gc_assert(new_areas_ignore_page == current_page);
 #endif
         i = current_page;
@@ -3228,18 +3232,15 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
                 scav_count[p]++;
 
                 gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
-                UNLOCK(LARGE_COPY_LOCK);
             }
 #endif
             scavenge(page_region_start(i), nwords);
         } else {
             // TODO: instead of releasing the lock here. Continue the
-            // search for scavengeable pages. Sounds better.
+            // search for scavengeable pages. Sounds better?
 #ifdef LISP_FEATURE_PARALLEL_GC
-            if (in_parallel_gc) {
+            if (in_parallel_gc)
                 gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
-                UNLOCK(LARGE_COPY_LOCK);
-            }
 #endif
         }
     }
@@ -3274,7 +3275,6 @@ gc_thread_fn(void *argp)
                                        &gc_tls_unboxed_region);
 
     gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
-    UNLOCK(LARGE_COPY_LOCK);
 
     return NULL;
 }
