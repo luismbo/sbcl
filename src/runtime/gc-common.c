@@ -1827,6 +1827,10 @@ void scan_weak_pointers(void)
  * occasional full GC anyway, so it's not that bad either.  */
 struct hash_table *weak_hash_tables = NULL;
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+struct hash_table *eq_hash_tables = NULL;
+#endif
+
 /* Return true if OBJ has already survived the current GC. */
 static inline int
 survived_gc_yet (lispobj obj)
@@ -1848,21 +1852,11 @@ weak_hash_entry_alivep (lispobj weakness, lispobj key, lispobj value)
     case KEY_AND_VALUE:
         return (survived_gc_yet(key) && survived_gc_yet(value));
     default:
-        gc_assert(0);
+        gc_abort();
         /* Shut compiler up. */
         return 0;
     }
 }
-
-#if 0
-static lispobj
-foo(lispobj **obj_ptr_ptr)
-{
-    lispobj *obj_ptr = *obj_ptr_ptr;
-
-
-}
-#endif
 
 /* Return the beginning of data in ARRAY (skipping the header and the
  * length) or NULL if it isn't an array of the specified widetag after
@@ -1870,71 +1864,16 @@ foo(lispobj **obj_ptr_ptr)
 static inline lispobj *
 get_array_data (lispobj array, int widetag, unsigned long *length)
 {
-#if 0
     lispobj *array_ptr = native_pointer(array);
 
     if (is_lisp_pointer(array) && widetag_of(*array_ptr) == widetag) {
-        if (length != NULL) {
-            lispobj len = array_ptr[1];
-            gc_assert(fixnump(len));
-            *length = fixnum_value(len);
-        }
-        return array_ptr + 2;
-    } else {
-        return NULL;
-    }
-#else
-    lispobj header, *data = NULL, *array_ptr;
-#ifdef LISP_FEATURE_PARALLEL_GC
-    boolean locked;
-#endif
-
-    if (!is_lisp_pointer(array)) {
-        puts("/array is not a lisp pointer");
-        return NULL;
-    }
-
-    // FIXME: can check for FWP before locking.
-    // FIXME: don't understand why this spin lock is needed here.
-    array_ptr = native_pointer(array);
-#ifdef LISP_FEATURE_PARALLEL_GC
-    if (!large_unmovable_vector_p(array, *array_ptr) && from_space_p(array)) {
-        header = gc_spin_lock(array_ptr);
-        locked = 1;
-    } else {
-        header = *array_ptr;
-        locked = 0;
-    }
-#else
-    header = *array_ptr;
-#endif
-    // This assert stems mostly from my misunderstanding of a
-    // hashtable's layout. --luis
-    //gc_assert(!forwarding_pointer_p(header));
-    if (forwarding_pointer_p(header)) {
-        lispobj *new_array_ptr = native_pointer(forwarding_pointer_value(array_ptr));
-        if (widetag_of(*new_array_ptr) == widetag) {
-            if (length != NULL)
-                *length = fixnum_value(new_array_ptr[1]);
-            data = new_array_ptr + 2;
-        }
-    } else if (widetag_of(header) == widetag) {
         if (length != NULL)
             *length = fixnum_value(array_ptr[1]);
-        data = array_ptr + 2;
+        return array_ptr + 2;
     } else {
-        //if (length != NULL)
-        //    puts("widetag_of(header) doesn't match");
-        data = NULL;
+        //gc_abort();
+        return NULL;
     }
-
-#ifdef LISP_FEATURE_PARALLEL_GC
-    if (locked)
-        gc_spin_unlock(array_ptr, header);
-#endif
-
-    return data;
-#endif
 }
 
 /* Only need to worry about scavenging the _real_ entries in the
@@ -2021,6 +1960,7 @@ scav_vector (lispobj *where, lispobj object)
     unsigned long kv_length;
     lispobj *kv_vector;
     struct hash_table *hash_table;
+    boolean weakp;
 
     /* SB-VM:VECTOR-VALID-HASHING-SUBTYPE is set for EQ-based and weak
      * hash tables in the Lisp HASH-TABLE code to indicate need for
@@ -2031,6 +1971,13 @@ scav_vector (lispobj *where, lispobj object)
     kv_length = fixnum_value(where[1]);
     kv_vector = where + 2;  /* Skip the header and length. */
     /*FSHOW((stderr,"/kv_length = %d\n", kv_length));*/
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+#ifdef GC_CHECK_REGION_OPENNESS
+    gc_assert(!inside_open_region_p(native_pointer(where[2])));
+#endif
+    weakp = ((struct hash_table *) native_pointer(where[2]))->weakness != NIL;
+#endif
 
     /* Scavenge element 0, which may be a hash-table structure. */
     scavenge(where+2, 1);
@@ -2050,12 +1997,16 @@ scav_vector (lispobj *where, lispobj object)
     }
 
     hash_table = (struct hash_table *)native_pointer(where[2]);
+#ifndef LISP_FEATURE_PARALLEL_GC
     /*FSHOW((stderr,"/hash_table = %x\n", hash_table));*/
     if (widetag_of(hash_table->header) != INSTANCE_HEADER_WIDETAG) {
         lose("hash table not instance (%x at %x)\n",
              hash_table->header,
              hash_table);
     }
+
+    weakp = hash_table->weakness != NIL;
+#endif
 
     /* Scavenge element 1, which should be some internal symbol that
      * the hash table code reserves for marking empty slots. */
@@ -2070,29 +2021,38 @@ scav_vector (lispobj *where, lispobj object)
      * needed objects. */
     scavenge((lispobj *)hash_table,
              sizeof(struct hash_table) / sizeof(lispobj));
-#endif
 
     /* Cross-check the kv_vector. */
     if (where != (lispobj *)native_pointer(hash_table->table)) {
         lose("hash_table table!=this table %x\n", hash_table->table);
     }
+#endif
 
-    if (hash_table->weakness == NIL) {
-        scav_hash_table_entries(hash_table);
-    } else {
+    if (weakp) {
         /* Delay scavenging of this table by pushing it onto
          * weak_hash_tables (if it's not there already) for the weak
          * object phase. */
+#ifdef LISP_FEATURE_PARALLEL_GC
+        LOCK(WEAK_HASH_TABLES);
+#endif
         if (hash_table->next_weak_hash_table == NIL) {
-#ifdef LISP_FEATURE_PARALLEL_GC
-            LOCK(WEAK_HASH_TABLES);
-#endif
-            hash_table->next_weak_hash_table = (lispobj)weak_hash_tables;
+            hash_table->next_weak_hash_table = (lispobj) weak_hash_tables;
             weak_hash_tables = hash_table;
-#ifdef LISP_FEATURE_PARALLEL_GC
-            UNLOCK(WEAK_HASH_TABLES);
-#endif
         }
+#ifdef LISP_FEATURE_PARALLEL_GC
+        UNLOCK(WEAK_HASH_TABLES);
+#endif
+    } else {
+#ifdef LISP_FEATURE_PARALLEL_GC
+        LOCK(EQ_HASH_TABLES);
+        if (hash_table->next_weak_hash_table == NIL) {
+            hash_table->next_weak_hash_table = (lispobj) eq_hash_tables;
+            eq_hash_tables = hash_table;
+        }
+        UNLOCK(EQ_HASH_TABLES);
+#else
+        scav_hash_table_entries(hash_table);
+#endif
     }
 
     return (CEILING(kv_length + 2, 2));
@@ -2109,6 +2069,22 @@ scav_weak_hash_tables (void)
         scav_hash_table_entries(table);
     }
 }
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+void
+scav_eq_hash_tables(void)
+{
+    struct hash_table *table, *next;
+
+    for (table = eq_hash_tables; table != NULL; table = next) {
+        next = (struct hash_table *) table->next_weak_hash_table;
+        table->next_weak_hash_table = NIL;
+        scav_hash_table_entries(table);
+    }
+
+    eq_hash_tables = NULL;
+}
+#endif
 
 /* Walk through the chain whose first element is *FIRST and remove
  * dead weak entries. */

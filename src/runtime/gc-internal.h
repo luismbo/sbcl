@@ -29,6 +29,7 @@ enum {
     TRANS_LUTEX,
     WEAK_PTRS,
     WEAK_HASH_TABLES,
+    EQ_HASH_TABLES,
     COPY_UNBOXED,
     N_LOCKS
 };
@@ -189,6 +190,11 @@ extern void scavenge_interrupt_contexts(void);
 extern void scav_weak_hash_tables(void);
 extern void scan_weak_hash_tables(void);
 extern void scan_weak_pointers(void);
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+extern struct hash_table *eq_hash_tables;
+void scav_eq_hash_tables(void);
+#endif
 
 lispobj copy_large_object(lispobj object, lispobj header, long nwords);
 lispobj copy_large_unboxed_object(lispobj object, lispobj header, long nwords);

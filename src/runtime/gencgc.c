@@ -3389,6 +3389,9 @@ scavenge_newspace_generation(generation_index_t generation)
     /* Record all new areas now. */
     record_new_objects = 2;
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+    scav_eq_hash_tables();
+#endif
     /* Give a chance to weak hash tables to make other objects live.
      * FIXME: The algorithm implemented here for weak hash table gcing
      * is O(W^2+N) as Bruno Haible warns in
@@ -3444,6 +3447,9 @@ scavenge_newspace_generation(generation_index_t generation)
             /* Record all new areas now. */
             record_new_objects = 2;
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+            scav_eq_hash_tables();
+#endif
             scav_weak_hash_tables();
 
             /* Flush the current regions updating the tables. */
@@ -3460,6 +3466,9 @@ scavenge_newspace_generation(generation_index_t generation)
                 scavenge(page_address(page)+offset, size);
             }
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+            scav_eq_hash_tables();
+#endif
             scav_weak_hash_tables();
 
             /* Flush the current regions updating the tables. */
@@ -4255,6 +4264,9 @@ garbage_collect_generation(generation_index_t generation, int raise)
 
     /* Check if weak hash tables were processed in the previous GC. */
     gc_assert(weak_hash_tables == NULL);
+#ifdef LISP_FEATURE_PARALLEL_GC
+    gc_assert(eq_hash_tables == NULL);
+#endif
 
     /* Initialize the weak pointer list. */
     weak_pointers = NULL;
@@ -4447,6 +4459,7 @@ garbage_collect_generation(generation_index_t generation, int raise)
         current_page = -1;
         new_areas_ignore_page = -1;
         scavenge_newspace_generation_one_scan_aux(new_space);
+        scav_eq_hash_tables();
 #else
         scavenge_newspace_generation_one_scan(new_space);
 #endif
