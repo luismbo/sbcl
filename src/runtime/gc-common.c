@@ -208,28 +208,17 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
     /* Allocate space. */
     new = gc_general_alloc(nbytes, page_type_flag, ALLOC_QUICK);
 
+    /* Copy the first two words ahead of time, since the the forward
+     * pointer will overwrite them. */
+    new[0] = header;
+    new[1] = native_pointer(object)[1];
+
+    /* Set forwarding pointer. */
+    new_lispobj = make_lispobj(new, tag);
+    set_forwarding_pointer(native_pointer(object), new_lispobj);
+
     /* Copy the object. */
-    //memcpy(new+1, native_pointer(object)+1, (nwords-1)*N_WORD_BYTES);
-    memcpy(new, native_pointer(object), nwords*N_WORD_BYTES);
-
-#ifdef LISP_FEATURE_PARALLEL_GC
-    /* At this point new[0] contains TRANS_LOCK_MAGIC instead of the
-     * object's header, fix that. */
-    new[0] = header;
-#endif
-
-
-//  TODO: enable this.
-#if 0
-#ifdef LISP_FEATURE_PARALLEL_GC
-    /* At this point the object's header word is holding
-     * TRANS_LOCK_MAGIC so, we need to copy it manually. */
-    new[0] = header;
-    memcpy(new+1, native_pointer(object), nbytes - N_WORD_BYTES);
-#else
-    memcpy(new, native_pointer(object), nbytes);
-#endif
-#endif
+    memcpy(new+2, native_pointer(object)+2, nbytes - (N_WORD_BYTES*2));
 
 #if GC_CHECK_REGION_OPENNESS
     if (in_parallel_gc && (page_type_flag & BOXED_PAGE_FLAG))
@@ -243,15 +232,6 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
         close_large_open_region(new, nbytes);
     }
 #endif
-
-    /* Set forwarding pointer. Except if we're dealing with code,
-     * which case trans_code() will set the FP after doing some fixups
-     * required for the parallel GC. */
-    // FIXME: I don't think this is required.
-    // FIXME: set the FP sooner.
-    new_lispobj = make_lispobj(new, tag);
-    if (page_type_flag != CODE_PAGE_FLAG)
-        set_forwarding_pointer(native_pointer(object), new_lispobj);
 
     return new_lispobj;
 }
@@ -570,19 +550,6 @@ trans_code(struct code *code, lispobj header)
         prev_pointer = &nfheaderp->next;
     }
 
-    /* We set the forwarding pointer here, only after making sure the
-     * new copy doesn't contain any TRANS_LOCK_MAGIC words that'll
-     * trip up the newspace scavenge. This is of course only
-     * applicable to the parallel GC.
-     *
-     * NB: the lowtag is bogus; "other pointers" pointing to code
-     * headers are only created here, and should not survive after the
-     * GC.
-     *
-     * FIXME: I don't think this is necessary. FIXME. */
-    set_forwarding_pointer((lispobj *) code,
-                           make_lispobj(new_code, OTHER_POINTER_LOWTAG));
-
 #ifdef LISP_FEATURE_GENCGC
     /* Cheneygc doesn't need this os_flush_icache, it flushes the whole
        spaces once when all copying is done. */
@@ -892,35 +859,14 @@ scav_instance(lispobj *where, lispobj object)
 {
     lispobj nuntagged;
     long ntotal = HeaderValue(object);
+    /* this might still point into from_space but that's OK. */
     lispobj *layout = native_pointer(((struct instance *) where)->slots[0]);
 
     if (!layout)
         return 1;
 
-    if (forwarding_pointer_p(*layout)) {
-        layout = native_pointer(forwarding_pointer_value(layout));
-    }
-#ifdef LISP_FEATURE_PARALLEL_GC
-    /* FIXME: this from_space_p check only makes sense if layouts are
-     * potentially 'large' objects; are they? */
-// FIXME: figure out if this is really necessary...
-/*
-    else if (from_space_p(layout)) {
-        lispobj layout_header = gc_spin_lock(layout_ptr);
-        if (forwarding_pointer_p(layout_header))
-            layout = forwarding_pointer_value(layout_ptr);
-        gc_spin_unlock(layout_ptr, layout_header);
-    }
-*/
-#endif
-
     nuntagged = ((struct layout *) layout)->n_untagged_slots;
-
-#ifdef LISP_FEATURE_PARALLEL_GC
-    // FIXME: we should probably read the n_untagged_slots thingie
-    // before checking for the forwarding pointer.
     gc_assert(fixnump(nuntagged));
-#endif
 
     scavenge(where + 1, ntotal - fixnum_value(nuntagged));
 
@@ -2493,7 +2439,7 @@ gc_init_tables(void)
     transother[COMPLEX_VECTOR_WIDETAG] = trans_boxed;
     transother[COMPLEX_ARRAY_WIDETAG] = trans_boxed;
     transother[CODE_HEADER_WIDETAG] = trans_code_header;
-    //transother[SIMPLE_FUN_HEADER_WIDETAG] = trans_fun_header;
+    transother[SIMPLE_FUN_HEADER_WIDETAG] = trans_fun_header;
     transother[RETURN_PC_HEADER_WIDETAG] = trans_return_pc_header;
     transother[CLOSURE_HEADER_WIDETAG] = trans_boxed;
     transother[FUNCALLABLE_INSTANCE_HEADER_WIDETAG] = trans_boxed;
