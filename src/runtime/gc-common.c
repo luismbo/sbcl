@@ -226,9 +226,10 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
 #endif
 
 #ifdef LISP_FEATURE_PARALLEL_GC
+    /* In the parallel GC, gc_alloc_large() keeps boxed object's pages
+     * open, so we close them now, after copying the object. */
     if (in_parallel_gc && nbytes >= large_object_size
-        && (page_type_flag == BOXED_PAGE_FLAG)) {
-        /* Not for code objects. */
+        && (page_type_flag & BOXED_PAGE_FLAG)) {
         close_large_open_region(new, nbytes);
     }
 #endif
@@ -561,12 +562,6 @@ trans_code(struct code *code, lispobj header)
     gencgc_apply_code_fixups(code, new_code);
 #endif
 
-    /* FIXME: does this really need to happen this late?
-     * or, rather is it in any way better to do it only now? */
-#ifdef LISP_FEATURE_PARALLEL_GC
-    if (in_parallel_gc && nwords*N_WORD_BYTES >= large_object_size)
-        close_large_open_region(new_code, nwords*N_WORD_BYTES);
-#endif
     return new_code;
 }
 
@@ -648,7 +643,18 @@ scav_code_header(lispobj *where, lispobj object)
                           (long)entry_point);
 
         function_ptr = (struct simple_fun *) native_pointer(entry_point);
+#ifdef LISP_FEATURE_PARALLEL_GC
+        /* In the parallel GC, copy_object() closes the code object's
+         * pages right after copying it. The new copy will sometimes
+         * still hold some locks that are later fixed by trans_code()
+         * but this code might see them before that. */
+        if (function_ptr->header != TRANS_LOCK_MAGIC) {
+            int widetag = widetag_of(function_ptr->header);
+            gc_assert(widetag == SIMPLE_FUN_HEADER_WIDETAG);
+        }
+#else
         gc_assert(widetag_of(function_ptr->header)==SIMPLE_FUN_HEADER_WIDETAG);
+#endif
 
         scavenge(&function_ptr->name, 1);
         scavenge(&function_ptr->arglist, 1);
