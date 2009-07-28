@@ -1925,7 +1925,7 @@ scav_vector (lispobj *where, lispobj object)
     /*FSHOW((stderr,"/kv_length = %d\n", kv_length));*/
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-#ifdef GC_CHECK_REGION_OPENNESS
+#if GC_CHECK_REGION_OPENNESS
     gc_assert(!inside_open_region_p(native_pointer(where[2])));
 #endif
     weakp = ((struct hash_table *) native_pointer(where[2]))->weakness != NIL;
