@@ -1598,8 +1598,13 @@ copy_large_unboxed_object(lispobj object, lispobj header, long nwords)
     page_index_t first_page;
 
     gc_assert(is_lisp_pointer(object));
-    /* this assert might fail for the parallel GC. */
+#ifndef LISP_FEATURE_PARALLEL_GC
+    /* this assert might fail for the parallel GC, because once we
+     * acquire the free_pages_lock we might find out the another
+     * thread has already moved this potentially large object into
+     * new_space. */
     gc_assert(from_space_p(object));
+#endif
     gc_assert((nwords & 0x01) == 0);
 
     if ((nwords > 1024*1024) && gencgc_verbose) {
