@@ -644,6 +644,7 @@ scav_code_header(lispobj *where, lispobj object)
 
         function_ptr = (struct simple_fun *) native_pointer(entry_point);
 #ifdef LISP_FEATURE_PARALLEL_GC
+# if GC_ASSERTIONS
         /* In the parallel GC, copy_object() closes the code object's
          * pages right after copying it. The new copy will sometimes
          * still hold some locks that are later fixed by trans_code()
@@ -652,6 +653,7 @@ scav_code_header(lispobj *where, lispobj object)
             int widetag = widetag_of(function_ptr->header);
             gc_assert(widetag == SIMPLE_FUN_HEADER_WIDETAG);
         }
+# endif
 #else
         gc_assert(widetag_of(function_ptr->header)==SIMPLE_FUN_HEADER_WIDETAG);
 #endif

@@ -415,8 +415,9 @@ count_dont_move_pages(void)
 
 /* Work through the pages and add up the number of bytes used for the
  * given generation. */
+#if GC_ASSERTIONS
 static unsigned long
-count_generation_bytes_allocated (generation_index_t gen)
+count_generation_bytes_allocated(generation_index_t gen)
 {
     page_index_t i;
     unsigned long result = 0;
@@ -427,6 +428,7 @@ count_generation_bytes_allocated (generation_index_t gen)
     }
     return result;
 }
+#endif
 
 /* Return the average age of the memory in a generation. */
 extern double
