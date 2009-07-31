@@ -121,9 +121,25 @@ gc_alloc_with_region(long nbytes,int page_type_flag, struct alloc_region *my_reg
 
 extern pthread_mutex_t allocation_lock;
 
+
+#ifdef LISP_FEATURE_GENCGC
 // tmp
 //extern __thread int gc_thread_id;
 extern boolean in_parallel_gc;
+
+struct gc_tls {
+    int id;
+    struct alloc_region boxed_region;
+    struct alloc_region unboxed_region;
+    // long bytes_copied
+    // enum phase?
+#if PROF_TRANS_LOCK_SPINS
+    unsigned long trans_lock_spins;
+#endif
+};
+
+extern __thread struct gc_tls *gc_tls;
+#endif
 
 static inline void *
 gc_general_alloc(long nbytes, int page_type_flag, int quick_p)
