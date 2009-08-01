@@ -645,10 +645,12 @@ zero_dirty_pages(page_index_t start, page_index_t end) {
 struct alloc_region boxed_region;
 struct alloc_region unboxed_region;
 
+/*
 #ifdef LISP_FEATURE_PARALLEL_GC
 __thread struct alloc_region gc_tls_unboxed_region;
 __thread struct alloc_region gc_tls_boxed_region;
 #endif
+*/
 
 /* The generation currently being allocated to. */
 static generation_index_t gc_alloc_generation;
@@ -3127,7 +3129,7 @@ static struct new_area new_areas_2[NUM_NEW_AREAS];
 
 #ifdef LISP_FEATURE_PARALLEL_GC
 int n_gc_threads = 20;
-__thread int gc_thread_id;
+//__thread int gc_thread_id;
 static __thread long pages_scavenged;
 int *scav_count;
 #endif
@@ -3370,6 +3372,8 @@ scavenge_newspace_generation_one_scan(generation_index_t generation)
 
 #endif /* LISP_FEATURE_PARALLEL_GC */
 
+static struct gc_tls **all_gc_tls = NULL;
+__thread struct gc_tls *gc_tls = NULL;
 static pthread_barrier_t gc_barrier;
 static generation_index_t current_scavenge_generation = -1;
 
@@ -3379,7 +3383,7 @@ scavenge_newspace_generation_aux(generation_index_t generation)
 {
     long i;
 
-    if (0 != gc_thread_id)
+    if (0 != gc_tls->id)
         goto barrier;
 
     /* the new_areas array currently being written to by gc_alloc() */
@@ -3421,15 +3425,15 @@ barrier:
     if (0 == --active_gc_threads)
         record_new_objects = 2;
 
-    gc_alloc_update_page_tables_nolock(BOXED_PAGE_FLAG, &gc_tls_boxed_region);
+    gc_alloc_update_page_tables_nolock(BOXED_PAGE_FLAG, &gc_tls->boxed_region);
     gc_alloc_update_page_tables_nolock(UNBOXED_PAGE_FLAG,
-                                       &gc_tls_unboxed_region);
+                                       &gc_tls->unboxed_region);
 
     gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
 
     pthread_barrier_wait(&gc_barrier);
 
-    if (0 != gc_thread_id)
+    if (0 != gc_tls->id)
         return;
 
     gc_assert(active_gc_threads == 0);
@@ -3559,14 +3563,11 @@ static void *
 gc_thread_fn(void *argp)
 {
     pointer_sized_uint_t id = (pointer_sized_uint_t) argp;
-    //gc_tls = all_gc_tls[id] = malloc(sizeof(struct gc_tls));
+    gc_tls = all_gc_tls[id] = malloc(sizeof(struct gc_tls));
 
-    //gc_tls->id = id;
-    gc_thread_id = id;
-    //gc_set_region_empty(&gc_tls->unboxed_region);
-    //gc_set_region_empty(&gc_tls->boxed_region);
-    gc_set_region_empty(&gc_tls_unboxed_region);
-    gc_set_region_empty(&gc_tls_boxed_region);
+    gc_tls->id = id;
+    gc_set_region_empty(&gc_tls->unboxed_region);
+    gc_set_region_empty(&gc_tls->boxed_region);
 #if PROF_TRANS_LOCK_SPINS
     gc_tls->trans_lock_spins = 0;
 #endif
@@ -3589,7 +3590,7 @@ gc_thread_fn(void *argp)
 
     pthread_barrier_wait(&gc_barrier);
 
-    //free(all_gc_tls[id]);
+    free(all_gc_tls[id]);
 
     return NULL;
 }
@@ -3599,6 +3600,8 @@ scavenge_newspace_generation(generation_index_t generation)
 {
     int i;
     pthread_t th[n_gc_threads];
+
+    all_gc_tls = malloc(sizeof(struct gc_tls *) * n_gc_threads);
 
     if (pthread_barrier_init(&gc_barrier, NULL, n_gc_threads))
         lose("GC failed to initialize barrier.");
@@ -3625,8 +3628,8 @@ scavenge_newspace_generation(generation_index_t generation)
     gc_assert(active_gc_threads == 0);
     current_scavenge_generation = -1;
 
-    //free(all_gc_tls);
-    //all_gc_tls = NULL;
+    free(all_gc_tls);
+    all_gc_tls = NULL;
 
     SHOW("joined all GC threads");
 }
