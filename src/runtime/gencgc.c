@@ -3406,9 +3406,7 @@ scavenge_newspace_generation_aux(generation_index_t generation)
     record_new_objects = 1;
 
 
-    gc_assert(in_parallel_gc == 0);
     active_gc_threads = n_gc_threads;
-    in_parallel_gc = 1;
     new_areas_ignore_page = current_page = -1;
     
 
@@ -3437,7 +3435,6 @@ barrier:
         return;
 
     gc_assert(active_gc_threads == 0);
-    in_parallel_gc = 0;
 
     /* Record all new areas now. */
     record_new_objects = 2;
@@ -3501,6 +3498,9 @@ barrier:
             new_areas_ignore_page = -1;
 
             scavenge_newspace_generation_one_scan_aux(generation);
+
+            // ay ay...
+            pthread_mutex_unlock(&free_pages_lock);
 
             /* Record all new areas now. */
             record_new_objects = 2;
@@ -3608,6 +3608,7 @@ scavenge_newspace_generation(generation_index_t generation)
 
     current_scavenge_generation = generation;
     active_gc_threads = n_gc_threads;
+    in_parallel_gc = 1;
 
     puts("we are here, about to create da threads");
 
@@ -3627,6 +3628,7 @@ scavenge_newspace_generation(generation_index_t generation)
 
     gc_assert(active_gc_threads == 0);
     current_scavenge_generation = -1;
+    in_parallel_gc = 0;
 
     free(all_gc_tls);
     all_gc_tls = NULL;
@@ -5280,6 +5282,21 @@ void gc_alloc_update_all_page_tables(void)
         gc_alloc_update_page_tables(BOXED_PAGE_FLAG, &th->alloc_region);
     gc_alloc_update_page_tables(UNBOXED_PAGE_FLAG, &unboxed_region);
     gc_alloc_update_page_tables(BOXED_PAGE_FLAG, &boxed_region);
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+    if (in_parallel_gc) {
+        int i;
+
+        gc_assert(gc_tls->id == 0);
+
+        for (i = 0; i < n_gc_threads; i++) {
+            gc_alloc_update_page_tables(UNBOXED_PAGE_FLAG,
+                                        &all_gc_tls[i]->unboxed_region);
+            gc_alloc_update_page_tables(BOXED_PAGE_FLAG,
+                                        &all_gc_tls[i]->boxed_region);
+        }
+    }
+#endif
 }
 
 void
