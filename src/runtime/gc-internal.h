@@ -16,6 +16,12 @@
 #ifndef _GC_INTERNAL_H_
 #define _GC_INTERNAL_H_
 
+#ifdef LISP_FEATURE_GENCGC
+#include "gencgc-internal.h"
+#else
+#include "cheneygc-internal.h"
+#endif
+
 #ifdef LISP_FEATURE_PARALLEL_GC
 #include "thread.h"
 
@@ -114,32 +120,8 @@ NWORDS(unsigned long x, unsigned long n_bits)
 #define ALLOC_QUICK 1
 
 #ifdef LISP_FEATURE_GENCGC
-#include "gencgc-alloc-region.h"
-void *
-gc_alloc_with_region(long nbytes,int page_type_flag, struct alloc_region *my_region,
-                     int quick_p);
-
-extern pthread_mutex_t allocation_lock;
-
-
-#ifdef LISP_FEATURE_GENCGC
-// tmp
-//extern __thread int gc_thread_id;
-extern boolean in_parallel_gc;
-
-struct gc_tls {
-    int id;
-    struct alloc_region boxed_region;
-    struct alloc_region unboxed_region;
-    // long bytes_copied
-    // enum phase?
-#if PROF_TRANS_LOCK_SPINS
-    unsigned long trans_lock_spins;
-#endif
-};
-
-extern __thread struct gc_tls *gc_tls;
-#endif
+void *gc_alloc_with_region(long nbytes, int page_type_flag,
+                           struct alloc_region *my_region, int quick_p);
 
 static inline void *
 gc_general_alloc(long nbytes, int page_type_flag, int quick_p)
@@ -165,7 +147,7 @@ gc_general_alloc(long nbytes, int page_type_flag, int quick_p)
     return gc_alloc_with_region(nbytes, page_type_flag, my_region, quick_p);
 }
 #else
-extern void *gc_general_alloc(long nbytes,int page_type_flag,int quick_p);
+extern void *gc_general_alloc(long nbytes, int page_type_flag, int quick_p);
 #endif
 
 /*
@@ -224,12 +206,6 @@ lispobj *gc_search_space(lispobj *start, size_t words, lispobj *pointer);
 extern void scrub_control_stack();
 
 #include "fixnump.h"
-
-#ifdef LISP_FEATURE_GENCGC
-#include "gencgc-internal.h"
-#else
-#include "cheneygc-internal.h"
-#endif
 
 #if N_WORD_BITS == 32
 # define SIMPLE_ARRAY_WORD_WIDETAG SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG

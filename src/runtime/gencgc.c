@@ -3268,8 +3268,7 @@ scavenge_newspace_generation_aux(generation_index_t generation)
 {
     long i;
 
-    if (0 != gc_tls->id)
-        goto barrier;
+    SERIALLY_UNTIL_BARRIER(A);
 
     /* the new_areas array currently being written to by gc_alloc() */
     struct new_area (*current_new_areas)[] = &new_areas_1;
@@ -3295,9 +3294,7 @@ scavenge_newspace_generation_aux(generation_index_t generation)
     active_gc_threads = n_gc_threads;
     new_areas_ignore_page = current_page = -1;
     
-
-barrier:
-    pthread_barrier_wait(&gc_barrier);
+    BARRIER(A);
 
     /* Start with a full scavenge. */
     scavenge_newspace_generation_one_scan(generation);
@@ -3317,7 +3314,7 @@ barrier:
 
     pthread_barrier_wait(&gc_barrier);
 
-    if (0 != gc_tls->id)
+    if (!main_gc_thread_p())
         return;
 
     gc_assert(active_gc_threads == 0);

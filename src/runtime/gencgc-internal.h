@@ -30,6 +30,28 @@ inline void *page_address(page_index_t);
 int gencgc_handle_wp_violation(void *);
 
 
+#include "gencgc-alloc-region.h"
+//extern pthread_mutex_t allocation_lock;
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+// tmp
+//extern __thread int gc_thread_id;
+extern boolean in_parallel_gc;
+
+struct gc_tls {
+    int id;
+    struct alloc_region boxed_region;
+    struct alloc_region unboxed_region;
+    // long bytes_copied
+    // enum phase?
+#if PROF_TRANS_LOCK_SPINS
+    unsigned long trans_lock_spins;
+#endif
+};
+
+extern __thread struct gc_tls *gc_tls;
+#endif
+
 /* Note that this structure is also used from Lisp-side in
  * src/code/room.lisp, and the Lisp-side structure layout is currently
  * not groveled from C code but hardcoded. Any changes to the
@@ -194,5 +216,27 @@ gc_spin_unlock(lispobj *ptr, lispobj header)
     COMPILER_BARRIER;
     *ptr = header;
 }
+
+static inline boolean
+main_gc_thread_p()
+{
+    return gc_tls->id == 0;
+}
+
+#define SERIALLY_UNTIL_BARRIER(tag)            \
+    {                                          \
+        if (gc_tls->id != 0)                   \
+            goto gc_barrier_##tag;             \
+    }
+
+#define BARRIER(tag)                            \
+    {                                           \
+    gc_barrier_##tag:                           \
+        pthread_barrier_wait(&gc_barrier);      \
+    }
+
+#else
+#define SERIALLY_UNTIL_BARRIER(tag)
+#define BARRIER(tag)
 #endif /* LISP_FEATURE_PARALLEL_GC */
 #endif
