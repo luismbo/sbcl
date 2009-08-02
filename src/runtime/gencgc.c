@@ -3158,7 +3158,7 @@ scavengeable_page_p(page_index_t idx, generation_index_t gen)
  * complete the job as new objects may be added to the generation in
  * the process which are not scavenged. */
 static void
-scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
+scavenge_newspace_generation_one_scan(generation_index_t generation)
 {
     FSHOW((stderr,
            "/starting one full scan of newspace generation %d\n",
@@ -3257,121 +3257,6 @@ scavenge_newspace_generation_one_scan_aux(generation_index_t generation)
     }
 }
 
-#ifdef LISP_FEATURE_PARALLEL_GC
-
-struct gc_thread_args {
-    generation_index_t generation;
-    int id;
-};
-
-#if 0
-static void *
-gc_thread_fn(void *argp)
-{
-    struct gc_thread_args *args = (struct gc_thread_args *) argp;
-
-    gc_thread_id = args->id;
-    gc_set_region_empty(&gc_tls_boxed_region);
-    gc_set_region_empty(&gc_tls_unboxed_region);
-    scavenge_newspace_generation_one_scan_aux(args->generation);
-
-    /* If there won't be any active threads left, we need
-     * to make sure the final gc_update_page_tables() to
-     * this thread's private regions are recorded by
-     * new_areas. */
-    if (0 == --active_gc_threads)
-        record_new_objects = 2;
-
-    gc_alloc_update_page_tables_nolock(BOXED_PAGE_FLAG, &gc_tls_boxed_region);
-    gc_alloc_update_page_tables_nolock(UNBOXED_PAGE_FLAG,
-                                       &gc_tls_unboxed_region);
-
-    gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
-
-    return NULL;
-}
-#endif
-
-//pthread_mutex_t *page_mutexes;
-
-#if 0
-static void
-scavenge_newspace_generation_one_scan(generation_index_t gen)
-{
-    int i;
-    pthread_t th[n_gc_threads];
-    struct gc_thread_args args[n_gc_threads];
-
-    /*
-    page_mutexes = malloc(sizeof(pthread_mutex_t) * page_table_pages);
-    {
-        pthread_mutexattr_t attr;
-        pthread_mutexattr_init(&attr);
-        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_ERRORCHECK);
-
-        for (i = 0; i < page_table_pages; i++)
-            pthread_mutex_init(&page_mutexes[i], &attr);
-
-        pthread_mutexattr_destroy(&attr);
-    }
-    */
-
-    scav_count = calloc(page_table_pages, sizeof(int));
-
-    gc_assert(in_parallel_gc == 0);
-    current_page = -1;
-    in_parallel_gc = 1;
-    new_areas_ignore_page = -1;
-    active_gc_threads = n_gc_threads;
-#if PROF_TRANS_LOCK_SPINS
-    trans_lock_spins = 0;
-#endif
-
-    for (i = 0; i < n_gc_threads; i++) {
-        args[i].generation = gen;
-        args[i].id = i;
-
-        if (pthread_create(&th[i], NULL, gc_thread_fn, &args[i]))
-            lose("GC failed to pthread_create().");
-        else
-            FSHOW((stderr, "/created GC thread #%d (tid %ld)\n", i, th[i]));
-    }
-
-    for (i = 0; i < n_gc_threads; i++) {
-        if (pthread_join(th[i], NULL))
-            lose("GC failed to pthread_join().");
-        else
-            FSHOW((stderr, "/joined GC thread #%d (tid %ld)\n", i, th[i]));
-    }
-
-    /*
-    for (i = 0; i < page_table_pages; i++)
-        pthread_mutex_destroy(&page_mutexes[i]);
-    free(page_mutexes);
-    */
-    free(scav_count);
-
-    gc_assert(active_gc_threads == 0);
-    in_parallel_gc = 0;
-    SHOW("joined all GC threads");
-
-#if PROF_TRANS_LOCK_SPINS
-    fprintf(stderr, "/transportation locks were spun %lu times\n",
-            trans_lock_spins);
-#endif
-}
-#endif
-#else
-
-static void
-scavenge_newspace_generation_one_scan(generation_index_t generation)
-{
-    current_page = -1;
-    scavenge_newspace_generation_one_scan_aux(generation);
-}
-
-#endif /* LISP_FEATURE_PARALLEL_GC */
-
 static struct gc_tls **all_gc_tls = NULL;
 __thread struct gc_tls *gc_tls = NULL;
 static pthread_barrier_t gc_barrier;
@@ -3406,6 +3291,7 @@ scavenge_newspace_generation_aux(generation_index_t generation)
     record_new_objects = 1;
 
 
+    // TMP...
     active_gc_threads = n_gc_threads;
     new_areas_ignore_page = current_page = -1;
     
@@ -3414,7 +3300,7 @@ barrier:
     pthread_barrier_wait(&gc_barrier);
 
     /* Start with a full scavenge. */
-    scavenge_newspace_generation_one_scan_aux(generation);
+    scavenge_newspace_generation_one_scan(generation);
 
     /* If there won't be any active threads left, we need
      * to make sure the final gc_update_page_tables() to
@@ -3497,7 +3383,7 @@ barrier:
             current_page = -1;
             new_areas_ignore_page = -1;
 
-            scavenge_newspace_generation_one_scan_aux(generation);
+            scavenge_newspace_generation_one_scan(generation);
 
             // ay ay...
             pthread_mutex_unlock(&free_pages_lock);
@@ -4593,7 +4479,7 @@ garbage_collect_generation(generation_index_t generation, int raise)
 #ifdef LISP_FEATURE_PARALLEL_GC
         current_page = -1;
         new_areas_ignore_page = -1;
-        scavenge_newspace_generation_one_scan_aux(new_space);
+        scavenge_newspace_generation_one_scan(new_space);
         scav_eq_hash_tables();
 #else
         scavenge_newspace_generation_one_scan(new_space);
