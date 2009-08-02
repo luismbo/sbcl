@@ -3261,14 +3261,13 @@ static struct gc_tls **all_gc_tls = NULL;
 __thread struct gc_tls *gc_tls = NULL;
 static pthread_barrier_t gc_barrier;
 static generation_index_t current_scavenge_generation = -1;
+static long global_previous_new_areas_index;
 
 /* Do a complete scavenge of the newspace generation. */
 static void
 scavenge_newspace_generation_aux(generation_index_t generation)
 {
     long i;
-
-    SERIALLY_UNTIL_BARRIER(A);
 
     /* the new_areas array currently being written to by gc_alloc() */
     struct new_area (*current_new_areas)[] = &new_areas_1;
@@ -3277,6 +3276,8 @@ scavenge_newspace_generation_aux(generation_index_t generation)
     /* the new_areas created by the previous scavenge cycle */
     struct new_area (*previous_new_areas)[] = NULL;
     long previous_new_areas_index;
+
+    SERIALLY_UNTIL_BARRIER(A);
 
     /* Flush the current regions updating the tables. */
     gc_alloc_update_all_page_tables();
@@ -3314,8 +3315,7 @@ scavenge_newspace_generation_aux(generation_index_t generation)
 
     pthread_barrier_wait(&gc_barrier);
 
-    if (!main_gc_thread_p())
-        return;
+    SERIALLY_UNTIL_BARRIER(B);
 
     gc_assert(active_gc_threads == 0);
 
@@ -3334,6 +3334,8 @@ scavenge_newspace_generation_aux(generation_index_t generation)
 
     /* Flush the current regions updating the tables. */
     gc_alloc_update_all_page_tables();
+
+    BARRIER(B);
 
     /* Grab new_areas_index. */
     current_new_areas_index = new_areas_index;
@@ -3357,9 +3359,12 @@ scavenge_newspace_generation_aux(generation_index_t generation)
         else
             current_new_areas = &new_areas_1;
 
+        pthread_barrier_wait(&gc_barrier);
+        SERIALLY_UNTIL_BARRIER(C);
         /* Set up for gc_alloc(). */
         new_areas = current_new_areas;
         new_areas_index = 0;
+        BARRIER(C);
 
         /* Check whether previous_new_areas had overflowed. */
         if (previous_new_areas_index >= NUM_NEW_AREAS) {
@@ -3371,19 +3376,40 @@ scavenge_newspace_generation_aux(generation_index_t generation)
                 SHOW("new_areas overflow, doing full scavenge");
             }
 
+            SERIALLY_UNTIL_BARRIER(D);
+            //SERIALLY_UNTIL_BARRIER(NEXT_ITER);
+
             /* Don't need to record new areas that get scavenged
              * anyway during scavenge_newspace_generation_one_scan. */
             record_new_objects = 1;
 
 
             // ay ay ay
+            active_gc_threads = n_gc_threads;
             current_page = -1;
             new_areas_ignore_page = -1;
 
+            BARRIER(D);
+
             scavenge_newspace_generation_one_scan(generation);
+
+            /* If there won't be any active threads left, we need
+             * to make sure the final gc_update_page_tables() to
+             * this thread's private regions are recorded by
+             * new_areas. */
+            if (0 == --active_gc_threads)
+                record_new_objects = 2;
+
+            gc_alloc_update_page_tables_nolock(BOXED_PAGE_FLAG,
+                                               &gc_tls->boxed_region);
+            gc_alloc_update_page_tables_nolock(UNBOXED_PAGE_FLAG,
+                                               &gc_tls->unboxed_region);
 
             // ay ay...
             pthread_mutex_unlock(&free_pages_lock);
+
+            pthread_barrier_wait(&gc_barrier);
+            SERIALLY_UNTIL_BARRIER(NEXT_ITER);
 
             /* Record all new areas now. */
             record_new_objects = 2;
@@ -3398,14 +3424,34 @@ scavenge_newspace_generation_aux(generation_index_t generation)
 
         } else {
 
+            //SERIALLY_UNTIL_BARRIER(NEXT_ITER);
+
+            SERIALLY_UNTIL_BARRIER(E);
+            global_previous_new_areas_index = 0;
+            BARRIER(E);
+
+            gc_assert(record_new_objects == 2);
+
             /* Work through previous_new_areas. */
-            for (i = 0; i < previous_new_areas_index; i++) {
+            //for (i = 0; i < previous_new_areas_index; i++) {
+            for (;;) {
+                LOCK(NEW_AREAS);
+                if (global_previous_new_areas_index >= previous_new_areas_index)
+                    break;
+                else
+                    i = global_previous_new_areas_index++;
+                UNLOCK(NEW_AREAS);
+
                 page_index_t page = (*previous_new_areas)[i].page;
                 size_t offset = (*previous_new_areas)[i].offset;
                 size_t size = (*previous_new_areas)[i].size / N_WORD_BYTES;
                 gc_assert((*previous_new_areas)[i].size % N_WORD_BYTES == 0);
                 scavenge(page_address(page)+offset, size);
             }
+
+            UNLOCK(NEW_AREAS);
+            pthread_barrier_wait(&gc_barrier);
+            SERIALLY_UNTIL_BARRIER(NEXT_ITER);
 
 #ifdef LISP_FEATURE_PARALLEL_GC
             scav_eq_hash_tables();
@@ -3416,12 +3462,17 @@ scavenge_newspace_generation_aux(generation_index_t generation)
             gc_alloc_update_all_page_tables();
         }
 
+        BARRIER(NEXT_ITER);
+
         current_new_areas_index = new_areas_index;
 
         /*FSHOW((stderr,
                  "The re-scan has finished; current_new_areas_index=%d.\n",
                  current_new_areas_index));*/
     }
+
+    if (!main_gc_thread_p())
+        return;
 
     /* Turn off recording of areas allocated by gc_alloc(). */
     record_new_objects = 0;
@@ -3457,13 +3508,13 @@ gc_thread_fn(void *argp)
 
     pthread_barrier_wait(&gc_barrier);
 
-    printf("[%lu] calling scavenge_newspace_generation_aux(%d)\n",
-           id, current_scavenge_generation);
+    //printf("[%lu] calling scavenge_newspace_generation_aux(%d)\n",
+    //       id, current_scavenge_generation);
 
     /* Do it to it! */
     scavenge_newspace_generation_aux(current_scavenge_generation);
 
-    printf("[%lu] done\n", id);
+    //printf("[%lu] done\n", id);
 
 #if PROF_TRANS_LOCK_SPINS
     // FIXME: accumulate results for all threads
@@ -3493,7 +3544,7 @@ scavenge_newspace_generation(generation_index_t generation)
     active_gc_threads = n_gc_threads;
     in_parallel_gc = 1;
 
-    puts("we are here, about to create da threads");
+    //puts("we are here, about to create da threads");
 
     for (i = 0; i < n_gc_threads; i++)
         if (pthread_create(&th[i], NULL, gc_thread_fn,
@@ -3507,7 +3558,7 @@ scavenge_newspace_generation(generation_index_t generation)
     if (pthread_barrier_destroy(&gc_barrier))
         lose("GC failed to destroy barrier.");
 
-    puts("we are here, after havin' created da threads");
+    //puts("we are here, after havin' created da threads");
 
     gc_assert(active_gc_threads == 0);
     current_scavenge_generation = -1;
