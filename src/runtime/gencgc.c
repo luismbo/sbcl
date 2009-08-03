@@ -3261,14 +3261,12 @@ static struct gc_tls **all_gc_tls = NULL;
 __thread struct gc_tls *gc_tls = NULL;
 static pthread_barrier_t gc_barrier;
 static generation_index_t current_scavenge_generation = -1;
-static long global_previous_new_areas_index;
+//static long global_previous_new_areas_index;
 
 /* Do a complete scavenge of the newspace generation. */
 static void
 scavenge_newspace_generation_aux(generation_index_t generation)
 {
-    long i;
-
     /* the new_areas array currently being written to by gc_alloc() */
     struct new_area (*current_new_areas)[] = &new_areas_1;
     long current_new_areas_index;
@@ -3423,11 +3421,12 @@ scavenge_newspace_generation_aux(generation_index_t generation)
             gc_alloc_update_all_page_tables();
 
         } else {
-
+            static long index;
+            long i;
             //SERIALLY_UNTIL_BARRIER(NEXT_ITER);
 
             SERIALLY_UNTIL_BARRIER(E);
-            global_previous_new_areas_index = 0;
+            index = 0;
             BARRIER(E);
 
             gc_assert(record_new_objects == 2);
@@ -3436,10 +3435,10 @@ scavenge_newspace_generation_aux(generation_index_t generation)
             //for (i = 0; i < previous_new_areas_index; i++) {
             for (;;) {
                 LOCK(NEW_AREAS);
-                if (global_previous_new_areas_index >= previous_new_areas_index)
+                if (index >= previous_new_areas_index)
                     break;
                 else
-                    i = global_previous_new_areas_index++;
+                    i = index++;
                 UNLOCK(NEW_AREAS);
 
                 page_index_t page = (*previous_new_areas)[i].page;
@@ -3450,6 +3449,7 @@ scavenge_newspace_generation_aux(generation_index_t generation)
             }
 
             UNLOCK(NEW_AREAS);
+
             pthread_barrier_wait(&gc_barrier);
             SERIALLY_UNTIL_BARRIER(NEXT_ITER);
 
