@@ -83,6 +83,34 @@ do {                                                                   \
 #define gc_assert_mutex_is_held(mutex)
 #endif
 
+extern pthread_mutex_t free_pages_lock;
+
+#ifdef LISP_FEATURE_SB_THREAD
+
+#define gc_mutex_lock(lock)                                             \
+    {                                                                   \
+        int ret = pthread_mutex_lock(lock);                             \
+        if (ret != 0) {                                                 \
+            fprintf(stderr, "Error locking mutex: %s\n", strerror(ret)); \
+            gc_abort();                                                 \
+        }                                                               \
+    }
+
+#define gc_mutex_unlock(lock)                                           \
+    {                                                                   \
+        int ret = pthread_mutex_unlock(lock);                           \
+        if (ret != 0) {                                                 \
+            fprintf(stderr, "Error unlocking mutex: %s\n", strerror(ret)); \
+            gc_abort();                                                 \
+        }                                                               \
+    }
+
+#else
+#define gc_mutex_lock(lock)
+#define gc_mutex_unlock(lock)
+#endif
+
+
 static inline unsigned long
 NWORDS(unsigned long x, unsigned long n_bits)
 {
@@ -130,13 +158,13 @@ gc_general_alloc(long nbytes, int page_type_flag, int quick_p)
 
     if (UNBOXED_PAGE_FLAG == page_type_flag) {
 #ifdef LISP_FEATURE_PARALLEL_GC
-        my_region = in_parallel_gc ? &gc_tls->unboxed_region : &unboxed_region;
+        my_region = &gc_tls->unboxed_region;
 #else
         my_region = &unboxed_region;
 #endif
     } else if (BOXED_PAGE_FLAG & page_type_flag) {
 #ifdef LISP_FEATURE_PARALLEL_GC
-        my_region = in_parallel_gc ? &gc_tls->boxed_region : &boxed_region;
+        my_region = &gc_tls->boxed_region;
 #else
         my_region = &boxed_region;
 #endif

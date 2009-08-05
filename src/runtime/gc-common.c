@@ -58,7 +58,6 @@ size_t thread_control_stack_size = DEFAULT_CONTROL_STACK_SIZE;
 #ifdef LISP_FEATURE_PARALLEL_GC
 //__thread page_index_t holding_scavenge_lock = -1;
 extern int in_parallel_gc;
-extern pthread_mutex_t free_pages_lock;
 extern __thread int gc_thread_id;
 #endif
 
@@ -142,7 +141,8 @@ static inline boolean inside_open_region_p(void *ptr)
 #endif
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-void add_new_area(page_index_t first_page, size_t offset, size_t size);
+extern pthread_mutex_t free_pages_lock;
+extern void add_new_area(page_index_t first_page, size_t offset, size_t size);
 
 static inline void
 close_large_open_region(void *object, long nbytes)
@@ -154,7 +154,7 @@ close_large_open_region(void *object, long nbytes)
     gc_assert(page_address(first_page) == object);
     gc_assert(page_table[first_page].large_object);
 
-    gc_lose_unless(0 == pthread_mutex_lock(&free_pages_lock));
+    gc_mutex_lock(&free_pages_lock);
 
     for (i = 0; i < npages; i++) {
         page_index_t idx = first_page + i;
@@ -169,7 +169,7 @@ close_large_open_region(void *object, long nbytes)
 
     add_new_area(first_page, 0, nbytes);
 
-    gc_lose_unless(0 == pthread_mutex_unlock(&free_pages_lock));
+    gc_mutex_unlock(&free_pages_lock);
 }
 #endif
 
@@ -221,17 +221,15 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
     memcpy(new+2, native_pointer(object)+2, nbytes - (N_WORD_BYTES*2));
 
 #if GC_CHECK_REGION_OPENNESS
-    if (in_parallel_gc && (page_type_flag & BOXED_PAGE_FLAG))
+    if (page_type_flag & BOXED_PAGE_FLAG)
         gc_assert(inside_open_region_p(new));
 #endif
 
 #ifdef LISP_FEATURE_PARALLEL_GC
     /* In the parallel GC, gc_alloc_large() keeps boxed object's pages
      * open, so we close them now, after copying the object. */
-    if (in_parallel_gc && nbytes >= large_object_size
-        && (page_type_flag & BOXED_PAGE_FLAG)) {
+    if (nbytes >= large_object_size && (page_type_flag & BOXED_PAGE_FLAG))
         close_large_open_region(new, nbytes);
-    }
 #endif
 
     return new_lispobj;
