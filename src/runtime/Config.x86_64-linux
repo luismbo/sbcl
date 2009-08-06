@@ -38,6 +38,12 @@ ifdef LISP_FEATURE_SB_THREAD
   OS_LIBS += -lpthread
 endif
 
+ifndef LISP_FEATURE_SB_THREAD
+ifdef LISP_FEATURE_PARALLEL_GC
+  OS_LIBS += -lpthread
+endif
+endif
+
 CFLAGS += -fno-omit-frame-pointer
 
 GC_SRC = gencgc.c

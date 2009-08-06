@@ -44,6 +44,9 @@ extern pthread_mutex_t hammer_locks[N_LOCKS];
 
 #define LOCK(x) gc_lose_unless(0 == pthread_mutex_lock(&hammer_locks[x]))
 #define UNLOCK(x) gc_lose_unless(0 == pthread_mutex_unlock(&hammer_locks[x]))
+#else
+#define LOCK(x)
+#define UNLOCK(x)
 #endif
 
 #include <genesis/simple-fun.h>
@@ -76,18 +79,17 @@ do {                                                                   \
 #define CEILING(x,y) (((x) + ((y) - 1)) & (~((y) - 1)))
 
 #define GC_ERRORCHECK_MUTEXES 1
-#if GC_ERRORCHECK_MUTEXES
-#define gc_assert_mutex_is_held(mutex)                          \
-    gc_lose_unless(pthread_mutex_lock(mutex) == EDEADLK);
+#if GC_ERRORCHECK_MUTEXES && defined(LISP_FEATURE_PARALLEL_GC)
+#define gc_assert_mutex_is_held(mutex)                                  \
+    { if (gc_active_p) gc_assert(pthread_mutex_lock(mutex) == EDEADLK); }
 #else
 #define gc_assert_mutex_is_held(mutex)
 #endif
 
 extern pthread_mutex_t free_pages_lock;
 
-#ifdef LISP_FEATURE_SB_THREAD
-
-#define gc_mutex_lock(lock)                                             \
+#if defined(LISP_FEATURE_SB_THREAD) || defined(LISP_FEATURE_PARALLEL_GC)
+#define MUTEX_LOCK_AUX(lock)                                            \
     {                                                                   \
         int ret = pthread_mutex_lock(lock);                             \
         if (ret != 0) {                                                 \
@@ -95,8 +97,7 @@ extern pthread_mutex_t free_pages_lock;
             gc_abort();                                                 \
         }                                                               \
     }
-
-#define gc_mutex_unlock(lock)                                           \
+#define MUTEX_UNLOCK_AUX(lock)                                          \
     {                                                                   \
         int ret = pthread_mutex_unlock(lock);                           \
         if (ret != 0) {                                                 \
@@ -104,12 +105,41 @@ extern pthread_mutex_t free_pages_lock;
             gc_abort();                                                 \
         }                                                               \
     }
-
-#else
-#define gc_mutex_lock(lock)
-#define gc_mutex_unlock(lock)
 #endif
 
+/* pgc_mutex_lock() only locks if the parallel GC is enabled,
+ * sb_thread_mutex_lock() only locks if threads are enabled and
+ * gc_mutex_lock() locks only during GC if the parallel GC is enabled
+ * but threads aren't. FIXME: clarify. */
+
+#ifdef LISP_FEATURE_PARALLEL_GC
+#define pgc_mutex_lock(lock) MUTEX_LOCK_AUX(lock)
+#define pgc_mutex_unlock(lock) MUTEX_UNLOCK_AUX(lock)
+#else
+#define pgc_mutex_lock(lock)
+#define pgc_mutex_unlock(lock)
+#endif
+
+#ifdef LISP_FEATURE_SB_THREAD
+#define sb_thread_mutex_lock(lock) MUTEX_LOCK_AUX(lock)
+#define sb_thread_mutex_unlock(lock) MUTEX_UNLOCK_AUX(lock)
+#else
+#define sb_thread_mutex_lock(lock)
+#define sb_thread_mutex_unlock(lock)
+#endif
+
+#if defined(LISP_FEATURE_PARALLEL_GC) && !defined(LISP_FEATURE_SB_THREAD)
+#define sb_thread_or_pgc_mutex_lock(lock)       \
+    { if (gc_active_p) MUTEX_LOCK_AUX(lock) }
+#define sb_thread_or_pgc_mutex_unlock(lock)     \
+    { if (gc_active_p) MUTEX_UNLOCK_AUX(lock) }
+#elif defined(LISP_FEATURE_PARALLEL_GC)
+#define sb_thread_or_pgc_mutex_lock(lock) MUTEX_LOCK_AUX(lock)
+#define sb_thread_or_pgc_mutex_unlock(lock) MUTEX_UNLOCK_AUX(lock)
+#else
+#define sb_thread_or_pgc_mutex_lock(lock) sb_thread_mutex_lock(lock)
+#define sb_thread_or_pgc_mutex_unlock(lock) sb_thread_mutex_unlock(lock)
+#endif
 
 static inline unsigned long
 NWORDS(unsigned long x, unsigned long n_bits)

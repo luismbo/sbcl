@@ -55,12 +55,6 @@
 size_t dynamic_space_size = DEFAULT_DYNAMIC_SPACE_SIZE;
 size_t thread_control_stack_size = DEFAULT_CONTROL_STACK_SIZE;
 
-#ifdef LISP_FEATURE_PARALLEL_GC
-//__thread page_index_t holding_scavenge_lock = -1;
-extern int in_parallel_gc;
-extern __thread int gc_thread_id;
-#endif
-
 static inline boolean
 forwarding_pointer_p(lispobj header)
 {
@@ -154,7 +148,7 @@ close_large_open_region(void *object, long nbytes)
     gc_assert(page_address(first_page) == object);
     gc_assert(page_table[first_page].large_object);
 
-    gc_mutex_lock(&free_pages_lock);
+    pgc_mutex_lock(&free_pages_lock);
 
     for (i = 0; i < npages; i++) {
         page_index_t idx = first_page + i;
@@ -169,7 +163,7 @@ close_large_open_region(void *object, long nbytes)
 
     add_new_area(first_page, 0, nbytes);
 
-    gc_mutex_unlock(&free_pages_lock);
+    pgc_mutex_unlock(&free_pages_lock);
 }
 #endif
 

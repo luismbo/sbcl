@@ -109,14 +109,14 @@ typedef unsigned long pointer_sized_uint_t ;
 
 #include <sys/types.h>
 
-#if defined(LISP_FEATURE_SB_THREAD)
-//#ifdef LISP_FEATURE_PARALLEL_GC
-/* Needed to get recursive locks. */
+#if defined(LISP_FEATURE_SB_THREAD) || defined(LISP_FEATURE_PARALLEL_GC)
 #define _GNU_SOURCE
 #define __USE_UNIX98
 #define _XOPEN_SOURCE 600
-//#endif
 #include <pthread.h>
+#endif
+
+#if defined(LISP_FEATURE_SB_THREAD)
 typedef pthread_t os_thread_t;
 #else
 typedef pid_t os_thread_t;
