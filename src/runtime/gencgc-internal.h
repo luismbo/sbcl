@@ -223,20 +223,40 @@ main_gc_thread_p()
     return gc_tls->id == 0;
 }
 
-#define SERIALLY_UNTIL_BARRIER(tag)            \
-    {                                          \
-        if (gc_tls->id != 0)                   \
-            goto gc_barrier_##tag;             \
+#define pgc_barrier_wait(barrier)                                       \
+    {                                                                   \
+        int ret = pthread_barrier_wait(barrier);                        \
+        if (ret != 0 && ret != PTHREAD_BARRIER_SERIAL_THREAD) {         \
+            fprintf(stderr, "pthread_barrier_wait error: %s\n",         \
+                    strerror(ret));                                     \
+            gc_abort();                                                 \
+        }                                                               \
     }
 
-#define BARRIER(tag)                            \
-    {                                           \
-    gc_barrier_##tag:                           \
-        pthread_barrier_wait(&gc_barrier);      \
+#define pgc_barrier_then_serially_until_barrier(tag)        \
+    {                                                       \
+        pgc_barrier_wait(&gc_barrier);                      \
+        pgc_serially_until_barrier(tag);                    \
     }
+
+#define pgc_serially_until_barrier(tag)        \
+    {                                          \
+        if (!main_gc_thread_p())               \
+            goto pgc_barrier_##tag;            \
+    }
+
+#define pgc_barrier(tag)                        \
+    {                                           \
+    pgc_barrier_##tag:                          \
+        pgc_barrier_wait(&gc_barrier);          \
+    }
+
+#define pgc_return_unless_main_thread() { if (!main_gc_thread_p()) return; }
 
 #else
-#define SERIALLY_UNTIL_BARRIER(tag)
-#define BARRIER(tag)
+#define pgc_barrier_then_serially_until_barrier(tag)
+#define pgc_serially_until_barrier(tag)
+#define pgc_barrier(tag)
+#define pgc_return_unless_main_thread()
 #endif /* LISP_FEATURE_PARALLEL_GC */
 #endif

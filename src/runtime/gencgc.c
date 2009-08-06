@@ -3176,19 +3176,18 @@ scavenge_newspace_generation_one_scan(generation_index_t generation)
            "/starting one full scan of newspace generation %d\n",
            generation));
 
+    pgc_serially_until_barrier(1);
 #ifdef LISP_FEATURE_PARALLEL_GC
-    SERIALLY_UNTIL_BARRIER(A);
     active_gc_threads = n_gc_threads;
-    new_areas_ignore_page = current_page = -1;
-    BARRIER(A);
 #endif
+    new_areas_ignore_page = current_page = -1;
+    pgc_barrier(1);
 
     for (;;) {
         page_index_t i, last_page;
         int all_wp;
 #ifdef LISP_FEATURE_PARALLEL_GC
         pgc_mutex_lock(&free_pages_lock);
-
         gc_assert(new_areas_ignore_page == current_page);
 #endif
         i = current_page;
@@ -3290,7 +3289,7 @@ scavenge_newspace_generation(generation_index_t generation)
     struct new_area (*previous_new_areas)[] = NULL;
     long previous_new_areas_index;
 
-    SERIALLY_UNTIL_BARRIER(A);
+    pgc_serially_until_barrier(1);
 
     /* Flush the current regions updating the tables. */
     gc_alloc_update_all_page_tables();
@@ -3303,14 +3302,13 @@ scavenge_newspace_generation(generation_index_t generation)
      * scavenge_newspace_generation_one_scan. */
     record_new_objects = 1;
 
-    BARRIER(A);
+    pgc_barrier(1);
 
     /* Start with a full scavenge. */
     scavenge_newspace_generation_one_scan(generation);
 
+    pgc_barrier_then_serially_until_barrier(2);
 #ifdef LISP_FEATURE_PARALLEL_GC
-    pthread_barrier_wait(&gc_barrier);
-    SERIALLY_UNTIL_BARRIER(B);
     gc_assert(active_gc_threads == 0);
 #endif
 
@@ -3330,7 +3328,7 @@ scavenge_newspace_generation(generation_index_t generation)
     /* Flush the current regions updating the tables. */
     gc_alloc_update_all_page_tables();
 
-    BARRIER(B);
+    pgc_barrier(2);
 
     /* Grab new_areas_index. */
     current_new_areas_index = new_areas_index;
@@ -3354,14 +3352,11 @@ scavenge_newspace_generation(generation_index_t generation)
         else
             current_new_areas = &new_areas_1;
 
-#ifdef LISP_FEATURE_PARALLEL_GC
-        pthread_barrier_wait(&gc_barrier);
-#endif
-        SERIALLY_UNTIL_BARRIER(C);
+        pgc_barrier_then_serially_until_barrier(3);
         /* Set up for gc_alloc(). */
         new_areas = current_new_areas;
         new_areas_index = 0;
-        BARRIER(C);
+        pgc_barrier(3);
 
         /* Check whether previous_new_areas had overflowed. */
         if (previous_new_areas_index >= NUM_NEW_AREAS) {
@@ -3373,18 +3368,15 @@ scavenge_newspace_generation(generation_index_t generation)
                 SHOW("new_areas overflow, doing full scavenge");
             }
 
-            SERIALLY_UNTIL_BARRIER(D);
+            pgc_serially_until_barrier(4);
             /* Don't need to record new areas that get scavenged
              * anyway during scavenge_newspace_generation_one_scan. */
             record_new_objects = 1;
-            BARRIER(D);
+            pgc_barrier(4);
 
             scavenge_newspace_generation_one_scan(generation);
 
-#ifdef LISP_FEATURE_PARALLEL_GC
-            pthread_barrier_wait(&gc_barrier);
-#endif
-            SERIALLY_UNTIL_BARRIER(NEXT_ITER);
+            pgc_barrier_then_serially_until_barrier(next_iter);
 
             /* Record all new areas now. */
             record_new_objects = 2;
@@ -3400,11 +3392,10 @@ scavenge_newspace_generation(generation_index_t generation)
         } else {
             static long index;
             long i;
-            //SERIALLY_UNTIL_BARRIER(NEXT_ITER);
 
-            SERIALLY_UNTIL_BARRIER(E);
+            pgc_serially_until_barrier(5);
             index = 0;
-            BARRIER(E);
+            pgc_barrier(5);
 
             gc_assert(record_new_objects == 2);
 
@@ -3427,10 +3418,7 @@ scavenge_newspace_generation(generation_index_t generation)
 
             UNLOCK(NEW_AREAS);
 
-#ifdef LISP_FEATURE_PARALLEL_GC
-            pthread_barrier_wait(&gc_barrier);
-#endif
-            SERIALLY_UNTIL_BARRIER(NEXT_ITER);
+            pgc_barrier_then_serially_until_barrier(next_iter);
 
 #ifdef LISP_FEATURE_PARALLEL_GC
             scav_eq_hash_tables();
@@ -3441,7 +3429,7 @@ scavenge_newspace_generation(generation_index_t generation)
             gc_alloc_update_all_page_tables();
         }
 
-        BARRIER(NEXT_ITER);
+        pgc_barrier(next_iter);
 
         current_new_areas_index = new_areas_index;
 
@@ -3450,10 +3438,7 @@ scavenge_newspace_generation(generation_index_t generation)
                  current_new_areas_index));*/
     }
 
-#ifdef LISP_FEATURE_PARALLEL_GC
-    if (!main_gc_thread_p())
-        return;
-#endif
+    pgc_return_unless_main_thread();
 
     /* Turn off recording of areas allocated by gc_alloc(). */
     record_new_objects = 0;
@@ -4235,7 +4220,7 @@ garbage_collect_generation(generation_index_t generation, int raise)
     /* The oldest generation can't be raised. */
     gc_assert((generation != HIGHEST_NORMAL_GENERATION) || (raise == 0));
 
-    SERIALLY_UNTIL_BARRIER(A);
+    pgc_serially_until_barrier(1);
 
     /* Check if weak hash tables were processed in the previous GC. */
     gc_assert(weak_hash_tables == NULL);
@@ -4413,16 +4398,13 @@ garbage_collect_generation(generation_index_t generation, int raise)
      * objects may be moved in - it is handled separately below. */
     scavenge_generations(generation+1, PSEUDO_STATIC_GENERATION);
 
-    BARRIER(A);
+    pgc_barrier(1);
 
     /* Finally scavenge the new_space generation. Keep going until no
      * more objects are moved into the new generation */
     scavenge_newspace_generation(new_space);
 
-#ifdef LISP_FEATURE_PARALLEL_GC
-    pthread_barrier_wait(&gc_barrier);
-#endif
-    SERIALLY_UNTIL_BARRIER(B);
+    pgc_barrier_then_serially_until_barrier(2);
 
 #define RESCAN_CHECK 1 // don't forget to disable this. XXX
 #if RESCAN_CHECK
@@ -4433,12 +4415,11 @@ garbage_collect_generation(generation_index_t generation, int raise)
         long new_bytes_allocated;
 
         /* Start with a full scavenge. */
-        BARRIER(B);
+        pgc_barrier(2);
         scavenge_newspace_generation_one_scan(new_space);
 #ifdef LISP_FEATURE_PARALLEL_GC
-        pthread_barrier_wait(&gc_barrier);
-        if (!main_gc_thread_p())
-            return;
+        pgc_barrier_wait(&gc_barrier);
+        pgc_return_unless_main_thread();
         scav_eq_hash_tables();
 #endif
 
@@ -4586,7 +4567,7 @@ collect_garbage_aux(generation_index_t last_gen)
         last_gen = 0;
     }
 
-    SERIALLY_UNTIL_BARRIER(A);
+    pgc_serially_until_barrier(1);
 
     /* Flush the alloc regions updating the tables. */
     gc_alloc_update_all_page_tables();
@@ -4600,7 +4581,7 @@ collect_garbage_aux(generation_index_t last_gen)
     if (gencgc_verbose > 1)
         print_generation_stats();
 
-    BARRIER(A);
+    pgc_barrier(1);
 
     do {
         /* Collect the generation. */
@@ -4614,7 +4595,7 @@ collect_garbage_aux(generation_index_t last_gen)
                 || (generations[gen].num_gc >= generations[gen].number_of_gcs_before_promotion);
         }
 
-        SERIALLY_UNTIL_BARRIER(B);
+        pgc_serially_until_barrier(2);
 
         if (gencgc_verbose > 1) {
             FSHOW((stderr,
@@ -4633,14 +4614,11 @@ collect_garbage_aux(generation_index_t last_gen)
                 generations[gen+1].bytes_allocated;
         }
 
-        BARRIER(B);
+        pgc_barrier(2);
 
         garbage_collect_generation(gen, raise);
 
-#ifdef LISP_FEATURE_PARALLEL_GC
-        pthread_barrier_wait(&gc_barrier);
-#endif
-        SERIALLY_UNTIL_BARRIER(C);
+        pgc_barrier_then_serially_until_barrier(3);
 
         /* Reset the memory age cum_sum. */
         generations[gen].cum_sum_bytes_allocated = 0;
@@ -4650,7 +4628,7 @@ collect_garbage_aux(generation_index_t last_gen)
             print_generation_stats();
         }
 
-        BARRIER(C);
+        pgc_barrier(3);
 
         gen++;
     } while ((gen <= gencgc_oldest_gen_to_gc)
@@ -4662,10 +4640,7 @@ collect_garbage_aux(generation_index_t last_gen)
                      && (generation_average_age(gen)
                          > generations[gen].minimum_age_before_gc))));
 
-#ifdef LISP_FEATURE_PARALLEL_GC
-    if (!main_gc_thread_p())
-        return;
-#endif
+    pgc_return_unless_main_thread();
 
     /* Now if gen-1 was raised all generations before gen are empty.
      * If it wasn't raised then all generations before gen-1 are empty.
@@ -4717,8 +4692,6 @@ collect_garbage_aux(generation_index_t last_gen)
         remap_free_pages(0, high_water_mark);
         high_water_mark = 0;
     }
-
-    //gc_active_p = 0;
 
     SHOW("returning from collect_garbage");
 }
