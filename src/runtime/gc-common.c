@@ -121,7 +121,7 @@ large_unmovable_vector_p(lispobj object, lispobj header)
  * scavenged. This check inserts some assertions to enforce that
  * invariant. */
 #ifdef LISP_FEATURE_PARALLEL_GC
-#define GC_CHECK_REGION_OPENNESS 1
+#define GC_CHECK_REGION_OPENNESS 0
 #endif
 #if GC_CHECK_REGION_OPENNESS
 static inline boolean inside_open_region_p(void *ptr)
@@ -224,6 +224,10 @@ gc_general_copy_object(lispobj object, lispobj header, long nwords,
      * open, so we close them now, after copying the object. */
     if (nbytes >= large_object_size && (page_type_flag & BOXED_PAGE_FLAG))
         close_large_open_region(new, nbytes);
+
+#if PROFILE_PGC_WORK_IMBALANCE
+    gc_tls->words_copied += nwords;
+#endif
 #endif
 
     return new_lispobj;

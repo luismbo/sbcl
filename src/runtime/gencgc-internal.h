@@ -34,16 +34,16 @@ int gencgc_handle_wp_violation(void *);
 //extern pthread_mutex_t allocation_lock;
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-// tmp
-//extern __thread int gc_thread_id;
-extern boolean in_parallel_gc;
+#define PROFILE_PGC_WORK_IMBALANCE 1
 
 struct gc_tls {
     int id;
     struct alloc_region boxed_region;
+
     struct alloc_region unboxed_region;
-    // long bytes_copied
-    // enum phase?
+#if PROFILE_PGC_WORK_IMBALANCE
+    long words_copied;
+#endif
 #if PROF_TRANS_LOCK_SPINS
     unsigned long trans_lock_spins;
 #endif

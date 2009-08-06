@@ -63,6 +63,13 @@ int active_gc_threads;
 static struct gc_tls **all_gc_tls = NULL;
 __thread struct gc_tls *gc_tls = NULL;
 static pthread_barrier_t gc_barrier;
+
+#ifdef PROFILE_PGC_WORK_IMBALANCE
+/* FIXME: use a malloc()ed array and hook it all onto some function
+ * that sets the number of GC threads (and possibly resets this array?
+ * maybe not). */
+long pgc_words_copied[255] = {0};
+#endif
 #endif
 
 #ifdef LISP_FEATURE_SB_THREAD
@@ -647,20 +654,9 @@ zero_dirty_pages(page_index_t start, page_index_t end) {
  * write-protecting. */
 
 /* We are only using two regions at present. Both are for the current
- * newspace generation.
- *
- * The parallel GC uses two regions per-thread: boxed_region and
- * gc_only_unboxed_region. Both only used during GC and not used from
- * the Lisp side. */
+ * newspace generation. TODO: describe parallel GC stuff. */
 struct alloc_region boxed_region;
 struct alloc_region unboxed_region;
-
-/*
-#ifdef LISP_FEATURE_PARALLEL_GC
-__thread struct alloc_region gc_tls_unboxed_region;
-__thread struct alloc_region gc_tls_boxed_region;
-#endif
-*/
 
 /* The generation currently being allocated to. */
 static generation_index_t gc_alloc_generation;
@@ -3140,14 +3136,10 @@ static struct new_area new_areas_1[NUM_NEW_AREAS];
 static struct new_area new_areas_2[NUM_NEW_AREAS];
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-int n_gc_threads = 20;
+int n_gc_threads = 2;
 //__thread int gc_thread_id;
 static __thread long pages_scavenged;
 int *scav_count;
-#endif
-
-#if PROF_TRANS_LOCK_SPINS
-unsigned long trans_lock_spins;
 #endif
 
 page_index_t current_page;
@@ -4404,10 +4396,12 @@ garbage_collect_generation(generation_index_t generation, int raise)
      * more objects are moved into the new generation */
     scavenge_newspace_generation(new_space);
 
+
+
+#define RESCAN_CHECK 0 // don't forget to disable this. XXX
+#if RESCAN_CHECK
     pgc_barrier_then_serially_until_barrier(2);
 
-#define RESCAN_CHECK 1 // don't forget to disable this. XXX
-#if RESCAN_CHECK
     /* As a check re-scavenge the newspace once; no new objects should
      * be found. */
     {
@@ -4434,6 +4428,8 @@ garbage_collect_generation(generation_index_t generation, int raise)
         }
     }
 #endif
+
+    pgc_return_unless_main_thread();
 
     scan_weak_hash_tables();
     scan_weak_pointers();
@@ -4693,6 +4689,29 @@ collect_garbage_aux(generation_index_t last_gen)
         high_water_mark = 0;
     }
 
+#if PROFILE_PGC_WORK_IMBALANCE
+    {
+        long max_words_copied = 0;
+        long total_words_copied = 0;
+        double work_balance;
+        int i;
+
+        for (i = 0; i < n_gc_threads; i++) {
+            long n = (pgc_words_copied[i] += all_gc_tls[i]->words_copied);
+            if (n > max_words_copied)
+                max_words_copied = n;
+            total_words_copied += n;
+        }
+
+        gc_assert(max_words_copied > 0);
+
+        work_balance = total_words_copied / (double) max_words_copied;
+
+        printf("//gc work balance factor: %.2f/%d\n",
+               work_balance, n_gc_threads);
+    }
+#endif
+
     SHOW("returning from collect_garbage");
 }
 
@@ -4708,6 +4727,9 @@ gc_thread_fn(void *argp)
     gc_tls->id = id;
     gc_set_region_empty(&gc_tls->unboxed_region);
     gc_set_region_empty(&gc_tls->boxed_region);
+#if PROFILE_PGC_WORK_IMBALANCE
+    gc_tls->words_copied = 0;
+#endif
 #if PROF_TRANS_LOCK_SPINS
     gc_tls->trans_lock_spins = 0;
 #endif
