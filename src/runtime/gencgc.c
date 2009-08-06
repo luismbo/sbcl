@@ -4814,8 +4814,9 @@ collect_garbage(generation_index_t last_gen)
     if (pthread_barrier_init(&gc_barrier, NULL, n_gc_threads))
         lose("GC failed to initialize barrier.");
 
-    //ugh
+#ifdef LISP_FEATURE_SB_THREAD
     sub_gc_thread = arch_os_get_current_thread();
+#endif
     sub_gc_thread_esp = (void **) &last_gen;
 
     //current_scavenge_generation = generation;
