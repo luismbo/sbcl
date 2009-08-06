@@ -59,6 +59,10 @@
 #ifdef LISP_FEATURE_PARALLEL_GC
 pthread_mutex_t hammer_locks[N_LOCKS];
 int active_gc_threads;
+
+static struct gc_tls **all_gc_tls = NULL;
+__thread struct gc_tls *gc_tls = NULL;
+static pthread_barrier_t gc_barrier;
 #endif
 
 #ifdef LISP_FEATURE_SB_THREAD
@@ -3173,7 +3177,10 @@ scavenge_newspace_generation_one_scan(generation_index_t generation)
            generation));
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-    pages_scavenged = 0;
+    SERIALLY_UNTIL_BARRIER(A);
+    active_gc_threads = n_gc_threads;
+    new_areas_ignore_page = current_page = -1;
+    BARRIER(A);
 #endif
 
     for (;;) {
@@ -3191,8 +3198,22 @@ scavenge_newspace_generation_one_scan(generation_index_t generation)
             if (++i >= last_free_page) {
                 FSHOW((stderr,
                        "/done with one full scan of newspace generation %d (%ld pages)\n",
-                       generation, pages_scavenged));
+                       generation));
 
+#ifdef LISP_FEATURE_PARALLEL_GC
+                /* If there won't be any active threads left, we need
+                 * to make sure the final gc_update_page_tables() to
+                 * this thread's private regions are recorded by
+                 * new_areas. */
+                if (0 == --active_gc_threads)
+                    record_new_objects = 2;
+
+                gc_alloc_update_page_tables_nolock(BOXED_PAGE_FLAG,
+                                                   &gc_tls->boxed_region);
+                gc_alloc_update_page_tables_nolock(UNBOXED_PAGE_FLAG,
+                                                   &gc_tls->unboxed_region);
+                pgc_mutex_unlock(&free_pages_lock);
+#endif
                 return;
             }
         } while (!scavengeable_page_p(i, generation));
@@ -3254,9 +3275,6 @@ scavenge_newspace_generation_one_scan(generation_index_t generation)
     }
 }
 
-static struct gc_tls **all_gc_tls = NULL;
-__thread struct gc_tls *gc_tls = NULL;
-static pthread_barrier_t gc_barrier;
 //static generation_index_t current_scavenge_generation = -1;
 //static long global_previous_new_areas_index;
 
@@ -3285,38 +3303,14 @@ scavenge_newspace_generation(generation_index_t generation)
      * scavenge_newspace_generation_one_scan. */
     record_new_objects = 1;
 
-
-    // TMP...
-#ifdef LISP_FEATURE_PARALLEL_GC
-    active_gc_threads = n_gc_threads;
-#endif
-    new_areas_ignore_page = current_page = -1;
-
     BARRIER(A);
 
     /* Start with a full scavenge. */
     scavenge_newspace_generation_one_scan(generation);
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-    /* If there won't be any active threads left, we need
-     * to make sure the final gc_update_page_tables() to
-     * this thread's private regions are recorded by
-     * new_areas. */
-    if (0 == --active_gc_threads)
-        record_new_objects = 2;
-
-
-    gc_alloc_update_page_tables_nolock(BOXED_PAGE_FLAG, &gc_tls->boxed_region);
-    gc_alloc_update_page_tables_nolock(UNBOXED_PAGE_FLAG,
-                                       &gc_tls->unboxed_region);
-
-    pgc_mutex_unlock(&free_pages_lock);
-
     pthread_barrier_wait(&gc_barrier);
-#endif
     SERIALLY_UNTIL_BARRIER(B);
-
-#ifdef LISP_FEATURE_PARALLEL_GC
     gc_assert(active_gc_threads == 0);
 #endif
 
@@ -3380,41 +3374,14 @@ scavenge_newspace_generation(generation_index_t generation)
             }
 
             SERIALLY_UNTIL_BARRIER(D);
-            //SERIALLY_UNTIL_BARRIER(NEXT_ITER);
-
             /* Don't need to record new areas that get scavenged
              * anyway during scavenge_newspace_generation_one_scan. */
             record_new_objects = 1;
-
-
-            // ay ay ay
-#ifdef LISP_FEATURE_PARALLEL_GC
-            active_gc_threads = n_gc_threads;
-#endif
-            current_page = -1;
-            new_areas_ignore_page = -1;
-
             BARRIER(D);
 
             scavenge_newspace_generation_one_scan(generation);
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-            /* If there won't be any active threads left, we need
-             * to make sure the final gc_update_page_tables() to
-             * this thread's private regions are recorded by
-             * new_areas. */
-            if (0 == --active_gc_threads)
-                record_new_objects = 2;
-
-            gc_alloc_update_page_tables_nolock(BOXED_PAGE_FLAG,
-                                               &gc_tls->boxed_region);
-            gc_alloc_update_page_tables_nolock(UNBOXED_PAGE_FLAG,
-                                               &gc_tls->unboxed_region);
-
-            // ay ay...
-            //pthread_mutex_unlock(&free_pages_lock);
-            pgc_mutex_unlock(&free_pages_lock);
-
             pthread_barrier_wait(&gc_barrier);
 #endif
             SERIALLY_UNTIL_BARRIER(NEXT_ITER);
@@ -4453,9 +4420,9 @@ garbage_collect_generation(generation_index_t generation, int raise)
     scavenge_newspace_generation(new_space);
 
 #ifdef LISP_FEATURE_PARALLEL_GC
-    if (!main_gc_thread_p())
-        return;
+    pthread_barrier_wait(&gc_barrier);
 #endif
+    SERIALLY_UNTIL_BARRIER(B);
 
 #define RESCAN_CHECK 1 // don't forget to disable this. XXX
 #if RESCAN_CHECK
@@ -4466,15 +4433,13 @@ garbage_collect_generation(generation_index_t generation, int raise)
         long new_bytes_allocated;
 
         /* Start with a full scavenge. */
+        BARRIER(B);
+        scavenge_newspace_generation_one_scan(new_space);
 #ifdef LISP_FEATURE_PARALLEL_GC
-        current_page = -1;
-        new_areas_ignore_page = -1;
-        //likely to fail because not all the threads are running it?
-        scavenge_newspace_generation_one_scan(new_space);
-        pgc_mutex_unlock(&free_pages_lock);
+        pthread_barrier_wait(&gc_barrier);
+        if (!main_gc_thread_p())
+            return;
         scav_eq_hash_tables();
-#else
-        scavenge_newspace_generation_one_scan(new_space);
 #endif
 
         /* Flush the current regions, updating the tables. */
@@ -4824,7 +4789,7 @@ collect_garbage(generation_index_t last_gen)
     gc_active_p = 1;
 
     global_last_gen = last_gen; // oomph
-    puts("we are here, about to create da threads");
+    //puts("we are here, about to create da threads");
 
     for (i = 0; i < n_gc_threads; i++)
         if (pthread_create(&th[i], NULL, gc_thread_fn,
@@ -4838,7 +4803,7 @@ collect_garbage(generation_index_t last_gen)
     if (pthread_barrier_destroy(&gc_barrier))
         lose("GC failed to destroy barrier.");
 
-    puts("we are here, after havin' created da threads");
+    //puts("we are here, after havin' created da threads");
 
     gc_assert(active_gc_threads == 0);
     gc_active_p = 0;
