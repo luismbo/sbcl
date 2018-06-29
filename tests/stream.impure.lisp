@@ -855,4 +855,12 @@
                                       :element-type element-type)
                 (assert (string= string (read-line stream)))))))))))
 
+(with-test (:name :named-pipe-wait-eof)
+  (let* ((process (run-program "cat" '() :search t
+                               :wait nil :input nil :output :stream))
+         (out (process-output process)))
+    (sb-sys:wait-until-fd-usable (sb-sys:fd-stream-fd out) :input)
+    (assert (null (read-byte (process-output process) nil nil)))
+    (process-close process)))
+
 ;;; success
