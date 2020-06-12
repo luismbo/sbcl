@@ -47,6 +47,11 @@ int arch_os_thread_init(struct thread *thread)
     void *cur_stack_end;
     MEMORY_BASIC_INFORMATION stack_memory;
 
+    ULONG stack_overflow_slack = 2*os_vm_page_size;
+    if (!SetThreadStackGuarantee(&stack_overflow_slack)) {
+        fprintf(stderr, "Could not SetThreadStackGuarantee: 0x%lx.\n", GetLastError());
+    }
+
     asm volatile ("mov %%gs:8,%0": "=r" (cur_stack_end));
 
     /* Can't pull stack start from fs:4 or fs:8 or whatever,
@@ -86,7 +91,7 @@ int arch_os_thread_init(struct thread *thread)
  * defunct.  Not called on live threads
  */
 
-int arch_os_thread_cleanup(struct thread *thread) {
+int arch_os_thread_cleanup(struct thread __attribute__((__unused__)) *thread) {
     return 0;
 }
 
@@ -161,6 +166,7 @@ os_context_float_register_addr(os_context_t *context, int offset)
 }
 
 void
-os_flush_icache(os_vm_address_t address, os_vm_size_t length)
+os_flush_icache(os_vm_address_t __attribute__((__unused__)) address,
+                os_vm_size_t __attribute__((__unused__)) length)
 {
 }
