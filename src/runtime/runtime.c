@@ -76,6 +76,7 @@ char *sbcl_home = SBCL_PREFIX"/lib/sbcl/";
 static char libpath[] = "../lib/sbcl";
 char *sbcl_home;
 #endif
+char *sbcl_runtime; /* remove when merging with newer SBCL --lbo */
 
 #ifdef LISP_FEATURE_HPUX
 extern void *return_from_lisp_stub;
@@ -234,12 +235,115 @@ and resources this platform demands.\n\
 , SBCL_VERSION_STRING);
 }
 
+/* Return the runtime's file name without directory or file type as a freshly
+ * malloced string or NULL if unable to determine the file name.  Assumes
+ * Windows paths, e.g.: "Z:\\siscog\\scs-siscog-vdev\\bin64\\scheduler-64.exe". */
+static char *
+scs_app_filename(char *runtime_path)
+{
+    char *last_slash = strrchr(runtime_path, '\\');
+    char *last_dot = strrchr(runtime_path, '.');
+
+    if (last_slash && last_dot && last_dot > last_slash) {
+        size_t length = last_dot - last_slash - 1;
+
+        if (length > 0) {
+            char *name = successful_malloc(length + 1);
+            strncpy(name, last_slash+1, length);
+            name[length] = '\0';
+
+            if (!strcmp(name, "sbcl")) {
+                free(name);
+                return NULL;
+            }
+
+            return name;
+        }
+    }
+
+    return NULL;
+}
+
+static char *
+scs_runtime_directory(char *runtime_path)
+{
+    char *last_slash = strrchr(runtime_path, '\\');
+
+    if (last_slash) {
+        size_t length = last_slash - runtime_path;
+        char *directory = successful_malloc(length + 1);
+        strncpy(directory, runtime_path, length);
+        directory[length] = '\0';
+        return directory;
+    }
+
+    return NULL;
+}
+
+static char *
+search_for_scs_core_in_directory(char *app, char *directory)
+{
+    char *ext = ".core";
+    char *core = malloc(strlen(directory) + strlen(app) + strlen(ext) + 2);
+    struct stat fstat;
+
+    sprintf(core, "%s\\%s%s", directory, app, ext);
+    if (stat(core, &fstat)) {
+        free(core);
+        return NULL;
+    } else {
+        return core;
+    }
+}
+
+static char *
+search_for_scs_core_in_patch_directory(char *app)
+{
+    char *scs_patches_dir = getenv("SCS_PATCHES_DIR");
+    if (!scs_patches_dir) {
+        scs_patches_dir = getenv("CREWS_PATCHES_DIR");
+    }
+
+    if (scs_patches_dir) {
+        return search_for_scs_core_in_directory(app, scs_patches_dir);
+    } else {
+        return NULL;
+    }
+}
+
+static char *
+search_for_scs_core()
+{
+    char *app = scs_app_filename(sbcl_runtime);
+    char *runtime_directory = scs_runtime_directory(sbcl_runtime);
+    char *core = NULL;
+
+    if (app && runtime_directory) {
+        core = search_for_scs_core_in_directory(app, runtime_directory);
+    }
+
+    if (!core && app) {
+        core = search_for_scs_core_in_patch_directory(app);
+    }
+
+    if (app) { free(app); }
+    if (runtime_directory) { free(runtime_directory); }
+
+    return core;
+}
+
+
 /* Look for a core file to load, first in the directory named by the
  * SBCL_HOME environment variable, then in a hardcoded default
  * location.  Returns a malloced copy of the core filename. */
 static char *
 search_for_core ()
 {
+    char *scs_core = search_for_scs_core();
+    if (scs_core) {
+        return scs_core;
+    }
+
     char *env_sbcl_home = getenv("SBCL_HOME");
     char *lookhere;
     char *stem = "/sbcl.core";
@@ -481,6 +585,8 @@ sbcl_main(int argc, char *argv[], char *envp[])
      * which also populates runtime_options if the core has runtime
      * options */
     runtime_path = os_get_runtime_executable_path(0);
+     /* remove when merging with newer SBCL --lbo */
+    sbcl_runtime = copied_string(runtime_path ? runtime_path : saved_runtime_path);
     if (runtime_path || saved_runtime_path) {
         os_vm_offset_t offset = search_for_embedded_core(
             runtime_path ? runtime_path : saved_runtime_path,
