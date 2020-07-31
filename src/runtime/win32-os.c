@@ -1574,32 +1574,19 @@ char *dirname(char *path)
 int
 socket_input_available(HANDLE socket)
 {
-    int count = 0;
+    unsigned long count = 0, count_size = 0;
     int wsaErrno = GetLastError();
-    TIMEVAL timeout = {0, 0};
-    fd_set readfds, errfds;
+    int err = WSAIoctl((SOCKET)socket, FIONREAD, NULL, 0,
+                       &count, sizeof(count), &count_size, NULL, NULL);
 
-    FD_ZERO(&readfds);
-    FD_ZERO(&errfds);
-    FD_SET(socket, &readfds);
-    FD_SET(socket, &errfds);
+    int ret;
 
-    count = select(0, &readfds, NULL, &errfds, &timeout);
+    if (err == 0) {
+        ret = (count > 0) ? 1 : 2;
+    } else
+        ret = 0;
     SetLastError(wsaErrno);
-
-    if (count == SOCKET_ERROR)
-        /* This is an error in select() itself, not with the socket. */
-        return 0;
-    else if (count == 0)
-        return 2;
-    /* True if there is data, or the socket has been closed (i.e. a read
-     * would retrieve an EOF error) */
-    else if (FD_ISSET(socket, &readfds))
-        return 1;
-    else
-        /* This is an error in the socket. The count was positive, and
-         * it wasn't in the read set, so it must be in the error set. */
-        return 0;
+    return ret;
 }
 
 #ifdef LISP_FEATURE_SB_THREAD
