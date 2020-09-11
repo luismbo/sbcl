@@ -36,6 +36,10 @@
   (compression-level int)
   (application-type int))
 
+(define-alien-routine "save_runtime_to_file" boolean
+  (file c-string)
+  (application-type int))
+
 #+gencgc
 (define-alien-variable "lisp_init_function" (unsigned #.sb-vm:n-machine-word-bits))
 
@@ -76,6 +80,70 @@
        sb-thread::*all-threads*
        sb-thread::*session*
        sb-kernel::*gc-epoch*))
+
+;; TODO: add support for setting runtime options in cores with embedded runtime core to:
+;;
+;; (save-lisp-and-die "foo.exe" :executable t :icon ... <etc>)
+;;
+;; 1. save-custom-runtime (at least on win32)
+;; 2. carry on as usual for :executable t, pointing to the new runtime to be prepended
+
+(defun save-custom-runtime (file-name &key #+win32 (application-type :console)
+                                           #+win32 version-strings
+                                           #+win32 file-version
+                                           #+win32 product-version
+                                           #+win32 icon
+                                           #+win32 requested-execution-level
+                                           #+win32 application-manifest
+                                           #+win32 resource-strings)
+  ;; 3. <set win32 properties and stuff>
+  ;; 4. someday: set up how it should look for the core file.
+  (let ((native-file-name (native-namestring (physicalize-pathname file-name)
+                                             :as-file t)))
+    (unless (save-runtime-to-file native-file-name
+                                  #+win32 (ecase application-type (:console 0) (:gui 1))
+                                  #-win32 0)
+      (error "Failed to save runtime to ~s" native-file-name))
+    ;; TODO: support multiple languages. (rcedit doesn't support it but rescle
+    ;; and the win32 API do)
+    (let ((rcedit-arguments
+            (nconc (loop for (key . value) in version-strings
+                         collect "--set-version-string"
+                         collect key collect value)
+                   (when file-version
+                     (list "--set-file-version" file-version))
+                   (when product-version
+                     (list "--set-product-version" product-version))
+                   (when icon
+                     (list "--set-icon" (native-namestring icon :as-file t)))
+                   (when requested-execution-level
+                     (list "--set-requested-execution-level"
+                           requested-execution-level))
+                   (when application-manifest
+                     (list "--application-manifest"
+                           ;; TODO: support application-manifest as string
+                           ;; (holding the manifest contents) as well.
+                           (progn
+                             (assert (pathnamep application-manifest))
+                             (native-namestring application-manifest :as-file t))))
+                   (loop for (key . value) in resource-strings
+                         collect "--set-resource-string"
+                         collect key collect value)))
+          (rcedit-program (make-pathname :name "rcedit"
+                                         :type "exe"
+                                         :defaults (parse-native-namestring
+                                                    (first *posix-argv*)))))
+      (when rcedit-arguments
+        (assert (probe-file rcedit-program) ()
+                "Expected to find rcedit at ~s" rcedit-program)
+        (let ((process (run-program rcedit-program
+                                    (cons native-file-name rcedit-arguments)
+                                    :output *standard-output*)))
+          (assert (zerop (process-exit-code process)) ()
+                  "rcedit failed with exit code ~a"
+                  (process-exit-code process)))))
+    t))
+
 
 (defun save-lisp-and-die (core-file-name &key
                                          (toplevel #'toplevel-init)

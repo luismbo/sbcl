@@ -435,6 +435,26 @@ lose:
 }
 
 boolean
+save_runtime_to_file(char *filename, int application_type)
+{
+    FILE *file;
+    void *runtime_bytes = NULL;
+    size_t runtime_size;
+    boolean saved;
+
+    file = prepare_to_save(filename, 1, &runtime_bytes, &runtime_size);
+
+    if (file == NULL) {
+        return 0;
+    }
+
+    saved = save_runtime_to_filehandle(file, runtime_bytes, runtime_size, application_type);
+    fclose(file);
+
+    return saved;
+}
+
+boolean
 save_runtime_to_filehandle(FILE *output, void *runtime, size_t runtime_size,
                            int __attribute__((unused)) application_type)
 {
@@ -494,10 +514,12 @@ prepare_to_save(char *filename, boolean prepend_runtime, void **runtime_bytes,
 
     // SB-IMPL::DEINIT already checked for exactly 1 thread,
     // so this really shouldn't happen.
+    /*
     if (all_threads->next) {
-        fprintf(stderr, "Can't save image with more than one executing thread");
+        fprintf(stderr, "Can't save image with more than one executing thread\n");
         return NULL;
     }
+    */
 
     if (prepend_runtime) {
         runtime_path = os_get_runtime_executable_path(0);

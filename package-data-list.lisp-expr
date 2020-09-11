@@ -908,7 +908,8 @@ like *STACK-TOP-HINT* and unsupported stuff like *TRACED-FUN-LIST*."
                "LONG-FLOAT-NEGATIVE-INFINITY"
                "LONG-FLOAT-POSITIVE-INFINITY"
 
-               ;; saving Lisp images
+               ;; saving Lisp images and runtimes
+               "SAVE-CUSTOM-RUNTIME"
                "SAVE-LISP-AND-DIE"
 
                ;; provided for completeness to make it more convenient
