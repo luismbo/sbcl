@@ -6219,7 +6219,10 @@ LAUNCH-PROGRAM returns a PROCESS-INFO object."
            #+lispworks ,@'(:save-exit-status t)
            #+mkcl ,@'(:directory (native-namestring directory))
            #-sbcl keys ;; on SBCL, don't pass :directory nil but remove it from the keys
-           #+sbcl ,@'(:search t (if directory keys (remove-plist-key :directory keys)))))
+           #+sbcl ,@'(:search t
+                      ;; TODO: look at interactive option if possible
+                      #+os-windows :window #+os-windows :hide
+                      (if directory keys (remove-plist-key :directory keys)))))
      (labels ((prop (key value) (setf (slot-value process-info key) value)))
        #+allegro
        (cond
