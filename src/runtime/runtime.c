@@ -27,6 +27,7 @@
 #endif
 #include <stdlib.h>
 #include <unistd.h>
+#include <dirent.h>
 #include <sys/file.h>
 #include <sys/param.h>
 #include <sys/stat.h>
@@ -297,6 +298,72 @@ search_for_scs_core_in_directory(char *app, char *directory)
 }
 
 static char *
+search_for_most_recent_core_directory(char *directory)
+{
+  DIR *dir;
+  struct dirent *entry;
+  struct stat dirstat;
+
+  unsigned int version = 0;
+  char pathname[260]; /* max path length for windows */
+  char pathname_copy[260];
+  char *core_directory_path = NULL;
+
+  dir = opendir(directory);
+
+  if (dir == NULL)
+    return NULL;
+
+  while((entry = readdir(dir)) != NULL) {
+    /* compose pathname with entry */
+    /* also, readdir may reuse data so 'entry' may not be fresh and we
+       can't keep internal data in variables */
+    strcpy(pathname, directory);
+    if (!(pathname[strlen(pathname)-1] == '/'))
+      strcat(pathname, "/");
+    strcat(pathname, entry->d_name);
+
+    stat(pathname, &dirstat);
+
+    if (S_ISDIR(dirstat.st_mode)) {
+      int current_version;
+      if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+        continue;
+
+      /* match entry with 'cores-<unsigned integer><randomtext>' */
+      int parsing = sscanf(entry->d_name, "cores-%u", &current_version);
+
+      if (parsing == 1 && current_version > version) {
+        version = current_version;
+        strcpy(pathname_copy, pathname);
+      }
+    }
+  }
+  closedir(dir);
+
+  if (pathname_copy != NULL) {
+    core_directory_path = malloc(strlen(pathname_copy)+1);
+    strcpy(core_directory_path, pathname_copy);
+  }
+
+  return core_directory_path;
+}
+
+static char *
+search_for_scs_core_in_most_recent_core_directory (char *app, char *directory)
+{
+  char *coredirpath = search_for_most_recent_core_directory(directory);
+  char *corepath = NULL;
+
+  if (coredirpath != NULL) {
+    corepath = search_for_scs_core_in_directory(app, coredirpath);
+    free(coredirpath);
+    return corepath;
+  }
+  return NULL;
+}
+
+static char *
 search_for_scs_core_in_patch_directory(char *app)
 {
     char *scs_patches_dir = getenv("SCS_PATCHES_DIR");
@@ -305,7 +372,7 @@ search_for_scs_core_in_patch_directory(char *app)
     }
 
     if (scs_patches_dir) {
-        return search_for_scs_core_in_directory(app, scs_patches_dir);
+      return search_for_scs_core_in_most_recent_core_directory(app, scs_patches_dir);
     } else {
         return NULL;
     }
