@@ -372,9 +372,18 @@ search_for_scs_core_in_patch_directory(char *app)
     }
 
     if (scs_patches_dir) {
-      return search_for_scs_core_in_most_recent_core_directory(app, scs_patches_dir);
+        return search_for_scs_core_in_most_recent_core_directory(app, scs_patches_dir);
     } else {
-        return NULL;
+        char *runtime_directory = scs_runtime_directory(sbcl_runtime);
+        char *patches_directory = malloc(strlen(runtime_directory) + strlen("\\..\\patches" + 1));
+        sprintf(patches_directory, "%s%s", runtime_directory, "\\..\\patches");
+
+        char *patches_core = search_for_scs_core_in_most_recent_core_directory(app, patches_directory);
+
+        if (runtime_directory) { free(runtime_directory); }
+        if (patches_directory) { free(patches_directory); }
+
+        return patches_core;
     }
 }
 
