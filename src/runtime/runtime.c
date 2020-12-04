@@ -402,6 +402,16 @@ search_for_scs_core()
         core = search_for_scs_core_in_patch_directory(app);
     }
 
+    // When using a custom executable, if no core is found, abort.
+    if (!core && app) {
+        MessageBox(
+            NULL,
+            TEXT("Could not find a valid core to launch the application.\nPlease contact your system administrator."),
+            NULL,
+            MB_ICONERROR | MB_OK );
+            exit(1);
+    }
+
     if (app) { free(app); }
     if (runtime_directory) { free(runtime_directory); }
 
