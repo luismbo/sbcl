@@ -76,6 +76,8 @@
                )))
     (let*
         ((spaces (append `((read-only ,small-space-size)
+                           #+(and win32 x86-64)
+                           (seh-data ,(symbol-value '+backend-page-bytes+) win64-seh-data-addr)
                            #+sb-safepoint
                            (safepoint ,(symbol-value '+backend-page-bytes+)
                                       gc-safepoint-page-addr)

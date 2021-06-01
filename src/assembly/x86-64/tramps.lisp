@@ -108,7 +108,7 @@
   (inst push (ea n-word-bytes rbp-tn))
   (inst jmp (ea (- (* closure-fun-slot n-word-bytes) fun-pointer-lowtag) rax)))
 
-#-sb-dynamic-core
+#-(and sb-dynamic-core (not win32))
 (define-assembly-routine
     (undefined-alien-tramp (:return-style :none))
     ()
@@ -121,7 +121,7 @@
   ;; to toplevel, so a lost frame is not hugely important, but it's annoying.
   (error-call nil 'undefined-alien-fun-error rbx-tn))
 
-#+sb-dynamic-core
+#+(and sb-dynamic-core (not win32))
 (define-assembly-routine
     (undefined-alien-tramp (:return-style :none))
     ()

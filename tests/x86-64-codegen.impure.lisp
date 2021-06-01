@@ -193,7 +193,8 @@
         (expect "#<FDEFN G>" lines)))))
 
 (with-test (:name :c-call
-            :skipped-on (not :sb-dynamic-core))
+            :skipped-on (or (not :sb-dynamic-core)
+                            (and :win32 :x86-64)))
   (let* ((lines (split-string
                  (with-output-to-string (s)
                    (let ((sb-disassem:*disassem-location-column-width* 0))
