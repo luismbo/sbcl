@@ -538,3 +538,14 @@
     (t (c)
       (assert (typep c 'sb-kernel::undefined-alien-function-error))
       (assert (equal (cell-error-name c) "bar")))))
+
+(with-test (:name :undefined-alien-name-via-linkage-table-trampoline
+            :skipped-on (not (or :x86-64 :arm :arm64)))
+  (handler-case (funcall (checked-compile
+                          `(lambda ()
+                             (with-alien ((fn (* (function (values)))
+                                              (sb-sys:int-sap (sb-sys:foreign-symbol-address "baz"))))
+                               (alien-funcall fn)))))
+    (t (c)
+      (assert (typep c 'sb-kernel::undefined-alien-function-error))
+      (assert (equal (cell-error-name c) "baz")))))
