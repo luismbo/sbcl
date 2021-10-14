@@ -594,7 +594,7 @@ lispobj symbol_function(lispobj* symbol)
 static void print_fun_or_otherptr(lispobj obj)
 {
     lispobj *ptr;
-    unsigned long header;
+    uword_t header;
     int count, type, index;
     char buffer[16];
 
@@ -626,9 +626,9 @@ static void print_fun_or_otherptr(lispobj obj)
 #if N_WORD_BITS == 32
                    "%08lx%s",
 #else
-                   "%016lx%s",
+                   "%016" PRIxPTR "%s",
 #endif
-                   (unsigned long) *--ptr, (count?"_":""));
+                   (uword_t) *--ptr, (count?"_":""));
         break;
 
     case RATIO_WIDETAG:
@@ -859,7 +859,7 @@ static void print_obj(char *prefix, lispobj obj)
         }
         else
             newline(NULL);
-        printf("%s0x%08lx: ", prefix, (unsigned long) obj);
+        printf("%s0x%08" PRIxPTR ": ", prefix, (uword_t) obj);
         if (cur_depth < brief_depth) {
             fputs(lowtag_names[type], stdout);
             fns = print_fns;

@@ -155,11 +155,11 @@ dump_cmd(char **ptr)
     while (count-- > 0) {
         printf("%p: ", (os_vm_address_t) addr);
         if (force || gc_managed_addr_p((lispobj)addr)) {
-            unsigned long *lptr = (unsigned long *)addr;
+            uword_t *lptr = (uword_t *)addr;
             unsigned char *cptr = (unsigned char *)addr;
 
 #if N_WORD_BYTES == 8
-            printf("0x%016lx | %c%c%c%c%c%c%c%c",
+            printf("0x%016" PRIxPTR " | %c%c%c%c%c%c%c%c",
                    lptr[0],
                    visible(cptr[0]), visible(cptr[1]),
                    visible(cptr[2]), visible(cptr[3]),
