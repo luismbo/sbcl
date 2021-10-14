@@ -288,6 +288,7 @@ static void print_unknown(lispobj obj)
 
 #ifdef PRIdPTR
 # define OBJ_FMTd PRIdPTR
+# define SWORD_FMTd PRIdPTR
 #else
 # error "Your inttypes.h is lame"
 #endif
@@ -409,7 +410,7 @@ char * simple_base_stringize(struct vector * string)
 {
   if (widetag_of(&string->header) == SIMPLE_BASE_STRING_WIDETAG)
       return (char*)string->data;
-  int length = vector_len(string);
+  sword_t length = vector_len(string);
   char * newstring = malloc(length+1);
   uint32_t * data = (uint32_t*)string->data;
   int i;
@@ -483,7 +484,8 @@ static void print_struct(lispobj obj)
 void show_lstring(struct vector * string, int quotes, FILE *s)
 {
   int ucs4_p = 0;
-  int i, len = vector_len(string);
+  int i;
+  sword_t len = vector_len(string);
 
 #ifdef SIMPLE_CHARACTER_STRING_WIDETAG
   if (widetag_of(&string->header) == SIMPLE_CHARACTER_STRING_WIDETAG) {
@@ -578,7 +580,7 @@ lispobj symbol_function(lispobj* symbol)
         info = CONS(info)->cdr;
     if (lowtag_of(info) == OTHER_POINTER_LOWTAG) {
         struct vector* v = VECTOR(info);
-        int len = vector_len(v);
+        sword_t len = vector_len(v);
         if (len != 0) {
             lispobj elt = v->data[0];  // Just like INFO-VECTOR-FDEFN
             if (fixnump(elt) && (fixnum_value(elt) & 07777) >= 07701) {
@@ -719,8 +721,8 @@ static void print_fun_or_otherptr(lispobj obj)
     case SIMPLE_VECTOR_WIDETAG:
         NEWLINE_OR_RETURN;
         {
-        long length = vector_len(VECTOR(obj));
-        printf("length = %ld", length);
+        sword_t length = vector_len(VECTOR(obj));
+        printf("length = %" SWORD_FMTd, length);
         ptr++;
         index = 0;
         while (length-- > 0) {
@@ -733,8 +735,8 @@ static void print_fun_or_otherptr(lispobj obj)
     case SIMPLE_BIT_VECTOR_WIDETAG:
         NEWLINE_OR_RETURN;
         {
-        long length = vector_len(VECTOR(obj));
-        printf("length = %ld : ", length);
+        sword_t length = vector_len(VECTOR(obj));
+        printf("length = %" SWORD_FMTd " : ", length);
         int bits_to_print = (length < N_WORD_BITS) ? length : N_WORD_BITS;
         uword_t word = ptr[1];
         int i;
@@ -808,7 +810,7 @@ static void print_fun_or_otherptr(lispobj obj)
     case SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG:
         NEWLINE_OR_RETURN;
         {
-        long length = vector_len(VECTOR(obj));
+        sword_t length = vector_len(VECTOR(obj));
         uint32_t * data = (uint32_t*)(ptr + 1);
         long i;
         printf("#(");
@@ -823,7 +825,7 @@ static void print_fun_or_otherptr(lispobj obj)
         NEWLINE_OR_RETURN;
         if (type >= SIMPLE_ARRAY_UNSIGNED_BYTE_2_WIDETAG &&
             type <= SIMPLE_BIT_VECTOR_WIDETAG) // ASSUMPTION: widetag ordering
-            printf("length = %ld", vector_len(VECTOR(obj)));
+            printf("length = %" SWORD_FMTd, vector_len(VECTOR(obj)));
         else
             printf("Unknown header object?");
         break;
