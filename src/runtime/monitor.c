@@ -158,20 +158,20 @@ dump_cmd(char **ptr)
             uword_t *lptr = (uword_t *)addr;
             unsigned char *cptr = (unsigned char *)addr;
 
+            print_word(lptr[0]);
 #if N_WORD_BYTES == 8
-            printf("0x%016" PRIxPTR " | %c%c%c%c%c%c%c%c",
-                   lptr[0],
+            printf(" | %c%c%c%c%c%c%c%c",
                    visible(cptr[0]), visible(cptr[1]),
                    visible(cptr[2]), visible(cptr[3]),
                    visible(cptr[4]), visible(cptr[5]),
                    visible(cptr[6]), visible(cptr[7]));
 #else
             unsigned short *sptr = (unsigned short *)addr;
-            printf("0x%08lx   0x%04x 0x%04x   "
+            printf("   0x%04x 0x%04x   "
                    "0x%02x 0x%02x 0x%02x 0x%02x    "
                    "%c%c"
                    "%c%c",
-                   lptr[0], sptr[0], sptr[1],
+                   sptr[0], sptr[1],
                    cptr[0], cptr[1], cptr[2], cptr[3],
                    visible(cptr[0]), visible(cptr[1]),
                    visible(cptr[2]), visible(cptr[3]));

@@ -18,5 +18,6 @@
 extern void print(lispobj obj);
 extern void brief_print(lispobj obj);
 extern void reset_printer(void);
+extern void print_word(uword_t word);
 
 #endif

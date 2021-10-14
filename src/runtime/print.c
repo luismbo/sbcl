@@ -293,6 +293,11 @@ static void print_unknown(lispobj obj)
 # error "Your inttypes.h is lame"
 #endif
 
+void print_word(uword_t word)
+{
+    printf("%#0*" PRIxPTR, sizeof(void*) * 2, word);
+}
+
 static void brief_fixnum(lispobj obj)
 {
     /* KLUDGE: Rather than update the tables in print_obj(), we
@@ -623,14 +628,11 @@ static void print_fun_or_otherptr(lispobj obj)
         ptr += count;
         NEWLINE_OR_RETURN;
         printf("0x");
-        while (count-- > 0)
-            printf(
-#if N_WORD_BITS == 32
-                   "%08lx%s",
-#else
-                   "%016" PRIxPTR "%s",
-#endif
-                   (uword_t) *--ptr, (count?"_":""));
+        while (count-- > 0) {
+            print_word(*--ptr);
+            if (count)
+                putchar('_');
+        }
         break;
 
     case RATIO_WIDETAG:
@@ -861,7 +863,8 @@ static void print_obj(char *prefix, lispobj obj)
         }
         else
             newline(NULL);
-        printf("%s0x%08" PRIxPTR ": ", prefix, (uword_t) obj);
+        puts(prefix);
+        print_word(obj);
         if (cur_depth < brief_depth) {
             fputs(lowtag_names[type], stdout);
             fns = print_fns;
