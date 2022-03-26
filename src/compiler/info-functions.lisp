@@ -196,6 +196,10 @@ only."
            (when (typep def '(cons (eql macro))) (cdr def)))))))
   (values (info :function :macro-function symbol)))
 
+(defvar *setf-macro-function-hook* nil
+  "A list of functions that (SETF MACRO-FUNCTION) invokes before storing the new
+   value. The functions take the macro name and the new value.")
+
 (defun (setf sb-xc:macro-function) (function symbol &optional environment)
   (declare (symbol symbol) (type function function))
   (when environment
@@ -208,6 +212,9 @@ only."
            symbol environment))
   (when (eq (info :function :kind symbol) :special-form)
     (error "~S names a special form." symbol))
+  (when (boundp '*setf-macro-function-hook*) ; unbound during cold init
+    (dolist (f *setf-macro-function-hook*)
+      (funcall f symbol function)))
   (with-single-package-locked-error (:symbol symbol "setting the macro-function of ~S")
     (clear-info :function :type symbol)
     (setf (info :function :kind symbol) :macro)
@@ -233,6 +240,11 @@ return NIL. Can be set with SETF when ENV is NIL."
     ;; we don't do it.
     (values (info :function :compiler-macro-function name))))
 
+(defvar *setf-compiler-macro-function-hook* nil
+  "A list of functions that (SETF COMPILER-MACRO-FUNCTION) invokes before
+   storing the new value. The functions take the function name and the new
+   value.")
+
 ;;; FIXME: we don't generate redefinition warnings for these.
 (defun (setf sb-xc:compiler-macro-function) (function name &optional env)
   (declare (type (or symbol list) name)
@@ -242,6 +254,9 @@ return NIL. Can be set with SETF when ENV is NIL."
     (error "can't SETF COMPILER-MACRO-FUNCTION when ENV is non-NIL"))
   (when (eq (info :function :kind name) :special-form)
     (error "~S names a special form." name))
+  (when (boundp '*setf-compiler-macro-function-hook*) ; unbound during cold init
+    (dolist (f *setf-compiler-macro-function-hook*)
+      (funcall f name function)))
   (with-single-package-locked-error
       (:symbol name "setting the compiler-macro-function of ~A")
     (setf (info :function :compiler-macro-function name) function)
