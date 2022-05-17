@@ -51,6 +51,13 @@ int arch_os_thread_init(struct thread *thread)
         asm volatile ("movl %%fs:0,%0": "=r" (top_exception_frame));
         asm volatile ("movl %%fs:4,%0": "=r" (cur_stack_end));
 
+        ULONG guarantee = os_vm_page_size;
+        if (!SetThreadStackGuarantee(&guarantee)) {
+            fprintf(stderr, "SetThreadStackGuarantee failed: 0x%lx.\n",
+                    GetLastError());
+            fflush(stderr);
+        }
+
         /* Can't pull stack start from fs:4 or fs:8 or whatever,
          * because that's only what currently has memory behind
          * it from being used, so do a quick VirtualQuery() and

@@ -1157,6 +1157,28 @@ handle_access_violation(os_context_t *ctx,
     return -1;
 }
 
+/*
+ * The usual way to do this would be to invoke _resetstkoflw(). However, it
+ * refuses to re-establish the stack overflow guard page because the stack
+ * pointer is still within the stack area reserved by SetThreadStackGuarantee().
+ * See arch_os_thread_init().
+ *
+ * TODO: describe why we set the guard page at control_stack_start + 3*os_vm_page_size
+ * (2*os_vm_page_size + 4KB would probably be enough too?)
+ *
+ * This is invoked when SB-KERNEL:HANDLE-WIN32-EXCEPTION unwound after handling
+ * a STACK_OVERFLOW_EXCEPTION.
+ */
+void
+win32_reset_stack_overflow_guard_page() {
+    DWORD oldprot;
+    struct thread *self = get_sb_vm_thread();
+    void *guard_page = (void *) ((uintptr_t) self->control_stack_start + 3*os_vm_page_size);
+    fprintf(stderr, "INFO: Reprotecting control stack guard page (0x%p)\n", guard_page);
+    fflush(stderr);
+    VirtualProtect(guard_page, os_vm_page_size, PAGE_READWRITE | PAGE_GUARD, &oldprot);
+}
+
 static void
 signal_internal_error_or_lose(os_context_t *ctx,
                               EXCEPTION_RECORD *exception_record,
@@ -1203,6 +1225,7 @@ signal_internal_error_or_lose(os_context_t *ctx,
 #if defined(LISP_FEATURE_SB_THREAD)
         thread_sigmask(SIG_SETMASK, &ctx->sigmask, NULL);
 #endif
+
         /* FIXME: HANDLE-WIN32-EXCEPTION should be allowed to decline */
         return;
     }
@@ -1295,6 +1318,15 @@ handle_exception_ex(EXCEPTION_RECORD *exception_record,
     int rc;
     EXCEPTION_DISPOSITION disp = ExceptionContinueExecution;
     switch (code) {
+#ifdef LISP_FEATURE_WIN32
+    case EXCEPTION_STACK_OVERFLOW:
+        void *sp = voidreg(win32_context, sp);
+        fprintf(stderr, "INFO: Caught stack overflow exception (sp=0x%p); "
+                        "proceed with caution.\n", sp);
+        fflush(stderr);
+        rc = -1;
+        break;
+#endif
     case EXCEPTION_ACCESS_VIOLATION:
         rc = handle_access_violation(ctx, exception_record, fault_address, self);
         if (rc && continue_search_on_unhandled_access_violation) {

@@ -43,8 +43,7 @@
 ;;; Check that non-local control transfers restore the stack
 ;;; exhaustion checking after unwinding -- and that previous test
 ;;; didn't break it.
-(with-test (:name (:exhaust :non-local-control)
-                  :skipped-on :win32)
+(with-test (:name (:exhaust :non-local-control))
   (let ((exhaust-count 0)
         (recurse-count 0))
     (tagbody
@@ -61,8 +60,7 @@
 
 ;;; Check that we can safely use user-provided restarts to
 ;;; unwind.
-(with-test (:name (:exhaust :restarts)
-                  :skipped-on :win32)
+(with-test (:name (:exhaust :restarts))
   (let ((exhaust-count 0)
         (recurse-count 0))
     (block nil
