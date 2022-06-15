@@ -40,6 +40,8 @@
 
 #include "validate.h"
 
+DWORD win32_page_size = 0;
+
 int arch_os_thread_init(struct thread *thread)
 {
 #ifndef LISP_FEATURE_OS_THREAD_STACK
@@ -48,12 +50,22 @@ int arch_os_thread_init(struct thread *thread)
 
     asm volatile ("mov %%gs:8,%0": "=r" (cur_stack_end));
 
-    ULONG guarantee = os_vm_page_size;
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    win32_page_size = si.dwPageSize;
+
+    /*
+    ULONG guarantee = win32_page_size;
     if (!SetThreadStackGuarantee(&guarantee)) {
         fprintf(stderr, "SetThreadStackGuarantee failed: 0x%lx.\n",
                 GetLastError());
         fflush(stderr);
     }
+    */
+    ULONG guarantee = 0;
+    SetThreadStackGuarantee(&guarantee);
+    fprintf(stderr, "HEY HO arch_os_thread_init(): %lu\n", guarantee);
+    fflush(stderr);
 
     /* Can't pull stack start from fs:4 or fs:8 or whatever,
      * because that's only what currently has memory behind

@@ -405,11 +405,15 @@ init_new_thread(struct thread *th,
 {
     int lock_ret;
 
+    //fprintf(stderr, "HEY HO: before arch_os_thread_init\n"); fflush(stderr); getchar();
+
     ASSIGN_CURRENT_THREAD(th);
     if(arch_os_thread_init(th)==0) {
         /* FIXME: handle error */
         lose("arch_os_thread_init failed");
     }
+
+    //fprintf(stderr, "HEY HO: after arch_os_thread_init\n"); fflush(stderr); getchar();
 
 #define GUARD_CONTROL_STACK 1
 #define GUARD_BINDING_STACK 2
@@ -613,6 +617,8 @@ void* new_thread_trampoline(void* arg)
     // - that the pinning mechanism works as designed, and not just by accident.
     // - that the initial stack does not contain a lisp pointer after it is not needed.
     //   (a regression test asserts that not even a THREAD instance is on the stack)
+
+    //fprintf(stderr, "HEY HO: about to call thread hunk\n"); fflush(stderr); getchar();
     funcall1(startfun, (lispobj)lispthread); // both pinned
     // Close the GC region and unlink from all_threads
     unregister_thread(th, SCRIBBLE);
@@ -942,7 +948,7 @@ alloc_thread_struct(void* spaces, lispobj start_routine) {
     tls[THREAD_VARYOBJ_CARD_COUNT_SLOT] = varyobj_space_size / IMMOBILE_CARD_BYTES;
     tls[THREAD_VARYOBJ_CARD_MARKS_SLOT] = (lispobj)varyobj_page_touched_bits;
 #endif
-
+    // XXX: review this too for win32
     th->os_address = spaces;
     th->control_stack_start = (lispobj*)aligned_spaces;
     th->binding_stack_start=
@@ -1133,7 +1139,10 @@ uword_t create_thread(struct thread_instance* instance, lispobj start_routine)
     // It's somewhat customary in the win32 API to start threads as suspended.
     th->os_thread =
       _beginthreadex(NULL, thread_control_stack_size, new_thread_trampoline, th,
-                     CREATE_SUSPENDED, &tid);
+                     CREATE_SUSPENDED | STACK_SIZE_PARAM_IS_A_RESERVATION, &tid);
+
+    //fprintf(stderr, "HEY HO: thread created (tid=%u)!\n", tid); fflush(stderr); getchar();
+
     boolean success = th->os_thread != 0;
     if (success) {
         instance->uw_primitive_thread = (lispobj)th;
