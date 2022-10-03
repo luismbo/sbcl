@@ -79,6 +79,9 @@ int arch_os_thread_init(struct thread *thread)
 #ifdef LISP_FEATURE_SB_THREAD
     pthread_setspecific(specials,thread);
 #endif
+
+    win32_set_stack_guarantee();
+
     return 1;
 }
 

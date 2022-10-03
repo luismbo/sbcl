@@ -11,4 +11,6 @@
 ;;;; files for more information.
 
 (in-package "SB-KERNEL")
+
+#-win32
 (define-alien-routine reset-control-stack-guard-page void)

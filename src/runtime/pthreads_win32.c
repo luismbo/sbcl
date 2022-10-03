@@ -224,7 +224,9 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
 
 
     createdThread = CreateThread(NULL, attr ? attr->stack_size : 0,
-                                 Thread_Function, pth, CREATE_SUSPENDED, NULL);
+                                 Thread_Function, pth,
+                                 CREATE_SUSPENDED | STACK_SIZE_PARAM_IS_A_RESERVATION,
+                                 NULL);
     if (!createdThread) return 1;
     pth->handle = createdThread;
 

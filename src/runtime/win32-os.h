@@ -58,6 +58,9 @@ typedef int os_vm_prot_t;
 extern int os_number_of_processors;
 #define HAVE_os_number_of_processors
 
+extern ULONG win32_stack_guarantee;
+extern DWORD win32_page_size;
+
 extern int win32_open_for_mmap(const char* file);
 extern FILE* win32_fopen_runtime();
 
