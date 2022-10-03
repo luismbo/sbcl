@@ -1451,14 +1451,6 @@ signal_internal_error_or_lose(os_context_t *ctx,
 #if defined(LISP_FEATURE_SB_THREAD)
         thread_sigmask(SIG_SETMASK, &ctx->sigmask, NULL);
 #endif
-
-        /* XXX: this won't run when a restart is picked, which is pretty much
-         * the only way to recover from a stack overflow. We need to use the
-         * control stack return guard page instead. */
-        if (exception_record->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
-            AVER(_resetstkoflw() > 0);
-        }
-
         /* FIXME: HANDLE-WIN32-EXCEPTION should be allowed to decline */
         return;
     }
@@ -1555,12 +1547,6 @@ handle_exception_ex(EXCEPTION_RECORD *exception_record,
     int rc;
     EXCEPTION_DISPOSITION disp = ExceptionContinueExecution;
     switch (code) {
-#ifdef LISP_FEATURE_WIN32
-    case EXCEPTION_STACK_OVERFLOW:
-        //fprintf(stderr, "protecting control stack return guard page\n"); fflush(stderr);
-        //protect_control_stack_return_guard_page(1, self);
-        break;
-#endif
     case EXCEPTION_ACCESS_VIOLATION:
         rc = handle_access_violation(ctx, exception_record, fault_address, self);
         if (rc && continue_search_on_unhandled_access_violation) {

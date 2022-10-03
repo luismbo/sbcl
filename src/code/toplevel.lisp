@@ -596,10 +596,6 @@ that provides the REPL for the system. Assumes that *STANDARD-INPUT* and
              ;; here that this is now possible.
              #-win32
              (sb-kernel::reset-control-stack-guard-page)
-             ;; XXX: Why would we need to reset the guard page both here and in
-             ;; the control stack return guard page exception handler?
-             #+win32
-             (alien-funcall (extern-alien "_resetstkoflw" (function int)))
              (funcall repl-fun noprint)
              (critically-unreachable "after REPL"))))))))
 
