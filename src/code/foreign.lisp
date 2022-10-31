@@ -118,6 +118,8 @@ if the symbol isn't found."
         (if (zerop err)
             nil
             (slot info 'symbol))))
+    #+win32
+    (sb-win32:symbol-from-address addr)
     ;; FIXME: Even in the absence of dladdr we could search the
     ;; static foreign symbols (and *linkage-info*, for that matter).
     ))
