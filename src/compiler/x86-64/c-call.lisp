@@ -447,6 +447,8 @@
                          ;; passing arguments
                          (subseq *float-regs* 0 #-win32 8 #+win32 4))))
       (assemble (segment 'nil)
+        (inst push rbp)
+        (inst mov  rbp rsp)
         ;; Make room on the stack for arguments.
         (when argument-types
           (inst sub rsp (* n-word-bytes (length argument-types))))
@@ -459,7 +461,7 @@
                 (target-tn (ea (* arg-count n-word-bytes) rsp))
                 ;; A TN pointing to the stack location that contains
                 ;; the next argument passed on the stack.
-                (stack-arg-tn (ea (* (+ 1 (length argument-types) stack-argument-count)
+                (stack-arg-tn (ea (* (+ 2 (length argument-types) stack-argument-count)
                                      n-word-bytes) rsp)))
             (incf arg-count)
             (cond (integerp
@@ -504,17 +506,9 @@
           ;; arg2 to ENTER-ALIEN-CALLBACK (pointer to return value)
           (inst mov rsi rsp)
 
-          ;; Make new frame
-          (inst push rbp)
-          (inst mov  rbp rsp)
-
           ;; Call
           (inst mov  rax (foreign-symbol-address "funcall_alien_callback"))
-          (inst call rax)
-
-          ;; Back! Restore frame
-          (inst mov rsp rbp)
-          (inst pop rbp))
+          (inst call rax))
 
         #+sb-thread
         (progn
@@ -528,17 +522,11 @@
                             n-word-bytes))
           ;; arg2 to ENTER-ALIEN-CALLBACK (pointer to return value)
           (inst mov #-win32 rdx #+win32 r8 rsp)
-          ;; Make new frame
-          (inst push rbp)
-          (inst mov  rbp rsp)
           #+win32 (inst sub rsp #x20)
-          #+win32 (inst and rsp #x-20)
           ;; Call
           (inst mov rax (foreign-symbol-address "callback_wrapper_trampoline"))
           (inst call rax)
-          ;; Back! Restore frame
-          (inst mov rsp rbp)
-          (inst pop rbp))
+          #+win32 (inst add rsp #x20))
 
         ;; Result now on top of stack, put it in the right register
         (cond
@@ -554,16 +542,13 @@
           (t
            (error "Unrecognized alien type: ~A" result-type)))
 
-        ;; Pop the arguments and the return value from the stack to get
-        ;; the return address at top of stack.
-
+        ;; Deallocate frame.
         (inst add rsp (* (+ arg-count
                             ;; Plus the return value and make sure it's aligned
-                            (if (evenp arg-count)
-                                2
-                                1))
+                            (if (evenp arg-count) 2 1))
                          n-word-bytes))
         ;; Return
+        (inst pop rbp)
         (inst ret))
       (finalize-segment segment)
       ;; Now that the segment is done, convert it to a static
