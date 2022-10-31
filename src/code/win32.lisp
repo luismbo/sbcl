@@ -978,3 +978,49 @@ absense."
                  (values nil (get-last-error)))))
       (unless (%crypt-release-context context 0)
         (win32-error '%crypt-release-context)))))
+
+;;;; Foreign Symbols
+
+(declaim (inline %module-from-address))
+(define-alien-routine ("win32_module_from_address" %module-from-address) lispbool
+  (address dword64)
+  (info system-area-pointer)
+  (name system-area-pointer :out)
+  (displacement dword64 :out))
+
+(defun module-from-address (address)
+  (with-alien ((info (array (unsigned 8) #.imagehlp-module64-size)))
+    (multiple-value-bind (found name-sap displacement)
+        (%module-from-address address (alien-sap info))
+      (when found
+        (values (sb-alien::c-string-to-string name-sap :ascii 'base-char)
+                displacement)))))
+
+(declaim (inline %%symbol-from-address))
+(define-alien-routine ("win32_symbol_from_address" %%symbol-from-address) lispbool
+  (address dword64)
+  (info system-area-pointer)
+  (name system-area-pointer :out)
+  (displacement dword64 :out))
+
+(defun %symbol-from-address (address)
+  (with-alien ((info (array (unsigned 8) #.(+ symbol-info-size max-sym-name))))
+    (multiple-value-bind (found name-sap displacement)
+        (%%symbol-from-address address (alien-sap info))
+      (when found
+        (values (sb-alien::c-string-to-string name-sap :ascii 'base-char)
+                displacement)))))
+
+(defun symbol-from-address (address &key (include-displacement t)
+                                         (include-module t))
+  (multiple-value-bind (name displacement)
+      (%symbol-from-address address)
+    (multiple-value-bind (module-name module-displacement)
+        (when include-module
+          (module-from-address address))
+      (when (or name module-name)
+        (format nil "~@[~a!~]~a~@[ + #x~x~]"
+                module-name
+                name
+                (when include-displacement
+                  (or displacement module-displacement)))))))

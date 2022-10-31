@@ -33,6 +33,7 @@
   #include <shlobj.h>
   #include <wincrypt.h>
   #include <winsock2.h>
+  #include <dbghelp.h>
   #undef boolean
 #else
   #include <poll.h>

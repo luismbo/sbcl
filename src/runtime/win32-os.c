@@ -46,6 +46,7 @@
 #include <sys/time.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <dbghelp.h>
 
 #include <math.h>
 #include <float.h>
@@ -56,6 +57,7 @@
 #include "validate.h"
 #include "thread.h"
 #include "align.h"
+#include "tiny-lock.h"
 
 #include "gc.h"
 #include <wincrypt.h>
@@ -2108,6 +2110,88 @@ int sigdelset(sigset_t *set, int signum)
 int sigismember(const sigset_t *set, int signum)
 {
   return (*set & (1 << signum)) != 0;
+}
+
+void
+win32_report_error(const char *prefix)
+{
+    char msg[1024];
+    if (FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM, NULL, GetLastError(),
+                       MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US),
+                       msg, sizeof msg, NULL)) {
+        fprintf(stderr, "%s: %s\n", prefix, msg);
+    } else {
+        fprintf(stderr, "%s.\n", prefix);
+    }
+    fflush(stderr);
+}
+
+/* DbgHelp functions are not thread-safe, so we must synchronise them. */
+static lock_t dbghelp_lock = LOCK_INITIALIZER;
+static BOOL win32_sym_initialized = FALSE;
+static HANDLE win32_current_process = NULL;
+
+static void
+win32_ensure_sym_initialized()
+{
+    if (!win32_sym_initialized) {
+        win32_sym_initialized = TRUE;
+        win32_current_process = GetCurrentProcess();
+        SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+
+        if (!SymInitialize(win32_current_process, NULL, TRUE))
+            win32_report_error("SymInitialize failed");
+    }
+}
+
+void
+win32_terminate_symbol_handler()
+{
+    acquire_lock(&dbghelp_lock);
+    if (win32_sym_initialized) {
+        if (!SymCleanup(win32_current_process))
+            win32_report_error("SymCleanup failed");
+        win32_sym_initialized = FALSE;
+    }
+    release_lock(&dbghelp_lock);
+}
+
+BOOL
+win32_symbol_from_address(DWORD64 address, PSYMBOL_INFO info,
+                          char **name /*out*/, DWORD64 *displacement /*out*/)
+{
+    info->SizeOfStruct = sizeof(SYMBOL_INFO);
+    info->MaxNameLen = MAX_SYM_NAME;
+
+    acquire_lock(&dbghelp_lock);
+    win32_ensure_sym_initialized();
+    BOOL found = SymFromAddr(win32_current_process, address, displacement, info);
+    release_lock(&dbghelp_lock);
+
+    if (found)
+        *name = info->Name;
+
+    return found;
+}
+
+BOOL
+win32_module_from_address(DWORD64 address, PIMAGEHLP_MODULE64 info,
+                          char **name /*out*/, DWORD64 *displacement /*out*/)
+{
+    memset(info, 0, sizeof(IMAGEHLP_MODULE64));
+    info->SizeOfStruct = sizeof(IMAGEHLP_MODULE64);
+
+    acquire_lock(&dbghelp_lock);
+    win32_ensure_sym_initialized();
+    BOOL found = SymGetModuleInfo64(win32_current_process, address, info);
+    release_lock(&dbghelp_lock);
+
+    if (found) {
+        *name = info->ModuleName;
+        *displacement = address - info->BaseOfImage;
+    }
+
+    return found;
 }
 
 /* EOF */

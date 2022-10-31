@@ -575,3 +575,23 @@
               (parse-alien-type '(integer 9) nil)))
   (assert (eq (parse-alien-type '(* (struct nil (x int) (y int))) nil)
               (parse-alien-type '(* (struct nil (x int) (y int))) nil))))
+(cl:in-package :cl-user)
+
+#+win32
+(with-test (:name (:sap-foreign-symbol :win32))
+  (assert (string= (sb-sys:sap-foreign-symbol
+                    (sb-sys:int-sap
+                     (sb-sys:find-foreign-symbol-address "qsort")))
+                   "msvcrt!qsort + #x0"))
+  (assert (string= (sb-sys:sap-foreign-symbol
+                    (sb-sys:int-sap
+                     (sb-sys:find-foreign-symbol-address "call_into_lisp")))
+                   "sbcl!call_into_lisp + #x0"))
+  (with-scratch-file (dll "dll")
+    (run-program "gcc" `("-g" "-shared" "-o" ,dll "foreign.c") :search t)
+    (load-shared-object dll))
+  ;; after loading a DLL, the Symbol Handler needs to be reinitialized.
+  (assert (search "!sbcl_test_invoke_fn + #x0"
+                  (sb-sys:sap-foreign-symbol
+                   (sb-sys:int-sap
+                    (sb-sys:find-foreign-symbol-address "sbcl_test_invoke_fn"))))))

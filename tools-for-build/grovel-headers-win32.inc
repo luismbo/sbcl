@@ -2,6 +2,9 @@
     printf("(in-package \"SB-WIN32\")\n\n");
 
     defconstant ("input-record-size", sizeof (INPUT_RECORD));
+    defconstant ("max-sym-name", MAX_SYM_NAME);
+    defconstant ("symbol-info-size", sizeof(SYMBOL_INFO));
+    defconstant ("imagehlp-module64-size", sizeof(IMAGEHLP_MODULE64));
 
     defconstant ("MAX_PATH", MAX_PATH);
 
@@ -127,6 +130,7 @@
     printf(";;; Windows Types\n");
     DEFTYPE("int-ptr", INT_PTR);
     DEFTYPE("dword",   DWORD);
+    DEFTYPE("dword64", DWORD64);
     DEFTYPE("bool",    BOOL);
     DEFTYPE("uint",    UINT);
     DEFTYPE("ulong",   ULONG);

@@ -41,16 +41,19 @@
 (defconstant +stdio-handle+ -10)
 
 (defun loadlibrary-without-stdio (namestring)
+  ;; terminate symbol handler so that symbols from this newly loaded library are
+  ;; picked up next time win32_symbol_from_address and friends are invoked.
+  (alien-funcall (extern-alien "win32_terminate_symbol_handler" (function void)))
   (flet ((loadlibrary (namestring)
            (loadlibrary namestring)))
-   (if *reset-stdio-on-dlopen*
-       (let ((stdio (get-std-handle +stdio-handle+)))
-         (unwind-protect
-              (progn
-                (set-std-handle +stdio-handle+ -1)
-                (loadlibrary namestring))
-           (set-std-handle +stdio-handle+ stdio)))
-       (loadlibrary namestring))))
+    (if *reset-stdio-on-dlopen*
+        (let ((stdio (get-std-handle +stdio-handle+)))
+          (unwind-protect
+               (progn
+                 (set-std-handle +stdio-handle+ -1)
+                 (loadlibrary namestring))
+            (set-std-handle +stdio-handle+ stdio)))
+        (loadlibrary namestring))))
 
 (defun dlopen-or-lose (&optional obj)
   (if obj
