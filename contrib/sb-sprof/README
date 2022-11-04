@@ -7,6 +7,9 @@ program at regular intervals.  Each time a SIGPROF occurs, the current
 program counter and return address is recorded in a vector, until a
 configurable maximum number of samples have been taken.
 
+On Windows the same general idea applies but, instead of SIGPROF,
+target threads are suspended using SuspendThread() instead.
+
 A profiling report is generated from the samples array by determining
 the Lisp functions corresponding to the recorded addresses.  Each
 program counter/return address pair forms one edge in a call graph.

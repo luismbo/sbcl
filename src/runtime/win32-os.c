@@ -57,6 +57,7 @@
 #include <excpt.h>
 #include <errno.h>
 
+#include "backtrace.h"
 #include "validate.h"
 #include "thread.h"
 #include "align.h"
@@ -1697,6 +1698,10 @@ handle_exception(EXCEPTION_RECORD *exception_record,
     int sbcl__lastErrno = errno;                                \
     RUN_BODY_ONCE(restoring_errno, errno = sbcl__lastErrno)
 
+#define LISP_CODE_P(rip)                                                \
+    ((rip >= READ_ONLY_SPACE_START && rip <= READ_ONLY_SPACE_END) ||    \
+     (rip >= DYNAMIC_SPACE_START && rip <= DYNAMIC_SPACE_START+dynamic_space_size))
+
 /*
  * This vectored exception handler runs before frame-based handlers, so we only
  * want to handle exceptions triggered by Lisp code. Exceptions raised by
@@ -1719,11 +1724,7 @@ veh(EXCEPTION_POINTERS *ep)
 
     DWORD64 rip = ep->ContextRecord->Rip;
     DWORD code = ep->ExceptionRecord->ExceptionCode;
-    BOOL from_lisp =
-        (rip >= READ_ONLY_SPACE_START &&
-         rip <= READ_ONLY_SPACE_END) ||
-        (rip >= DYNAMIC_SPACE_START &&
-         rip <= DYNAMIC_SPACE_START+dynamic_space_size);
+    BOOL from_lisp = LISP_CODE_P(rip);
 
     if (code == EXCEPTION_ACCESS_VIOLATION ||
         code == STATUS_HEAP_CORRUPTION ||
@@ -2511,6 +2512,108 @@ win64_foreign_call_context(void *rsp, void *rip, void *rbp,
     *new_rsp = NULL;
     *new_rbp = NULL;
     return FALSE;
+}
+#endif
+
+#ifdef LISP_FEATURE_X86_64
+/*
+ * Suspends `thread' and captures a stack trace into `buffer' with at most
+ * 'max_depth' frames. Returns the number of captured frames.
+ */
+int
+win64_get_stack_trace(struct thread *thread, DWORD64 *buffer, int max_depth)
+{
+    HANDLE thread_handle = thread->os_thread->handle;
+    int depth = 0;
+
+    if (SuspendThread(thread_handle) == (DWORD) -1)
+        return 0;
+
+    CONTEXT context;
+    memset(&context, 0, sizeof(CONTEXT));
+    context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+
+    if (!GetThreadContext(thread_handle, &context))
+        goto abort;
+
+    UNWIND_HISTORY_TABLE unwind_history_table;
+    memset(&unwind_history_table, 0, sizeof(UNWIND_HISTORY_TABLE));
+
+    PRUNTIME_FUNCTION rfn;
+    ULONG64 image_base;
+    PVOID handler_data;
+    ULONG64 establisher_frame;
+
+    BOOL prev_lisp_frame = FALSE;
+    for (int i = 0; i < max_depth; i++) {
+        if (context.Rip > (DWORD64) WIN64_SEH_DATA_ADDR &&
+            context.Rip < ((DWORD64) WIN64_SEH_DATA_ADDR)+16) {
+            /* the FFI thunks defined in set_up_win64_seh_thunk store the Lisp
+             * return address in R15. XXX: it's not clear whether it's
+             * guaranteed that we can reliably restore R15 across C->Lisp
+             * callbacks via RtlVirtualUnwind(). */
+
+            context.Rip = context.R15;
+        }
+
+        DWORD64 pc = context.Rip;
+        BOOL lisp_frame = LISP_CODE_P(pc);
+        DWORD64 *fp = (DWORD64 *) context.Rbp;
+
+        buffer[i] = context.Rip;
+        depth++;
+
+        if (lisp_frame || prev_lisp_frame) {
+            /* if it's a Lisp frame, or the previous frame was a lisp frame, we
+             * assume we have a usable frame pointer. */
+
+            if (!thread_stack_pointer_p(thread, fp))
+               break;
+
+            prev_lisp_frame = lisp_frame;
+            context.Rbp = *fp;
+            context.Rsp = context.Rbp;
+            context.Rip = *(fp+1);
+
+        } else if (pc >= STATIC_SPACE_START && pc <= STATIC_SPACE_END) {
+            /* A callback trampoline. */
+
+            if (!thread_stack_pointer_p(thread, fp))
+               break;
+
+            prev_lisp_frame = FALSE;
+            context.Rbp = *fp;
+            context.Rsp = (DWORD64) (fp+2);
+            context.Rip = *(fp+1);
+
+        } else {
+            /* Foreign frame, use the win32 API to walk this frame. */
+
+            prev_lisp_frame = FALSE;
+            rfn = RtlLookupFunctionEntry(context.Rip, &image_base, &unwind_history_table);
+
+            if (!rfn) {
+                DWORD64 *sp = (DWORD64 *) context.Rsp;
+
+                if (!thread_stack_pointer_p(thread, sp))
+                   break;
+
+                context.Rip = *sp;
+                context.Rsp += 8;
+
+            } else {
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, context.Rip, rfn,
+                                 &context, &handler_data, &establisher_frame, NULL);
+
+                if (!context.Rip)
+                    break;
+            }
+        }
+    }
+
+abort:
+    ResumeThread(thread_handle);
+    return depth;
 }
 #endif
 

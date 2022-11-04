@@ -259,7 +259,11 @@ EXPERIMENTAL: Interface subject to change."
            (muffle-conditions compiler-note))
   (let ((code (sb-di::code-header-from-pc pc)))
     (cond ((not code)
-           (let ((name (sap-foreign-symbol pc)))
+           (let ((name #+win32
+                       (sb-win32:symbol-from-address (sap-int pc)
+                                                     :include-displacement nil)
+                       #-win32
+                       (sap-foreign-symbol pc)))
              (if name
                  (values (format nil "foreign function ~a" name)
                          (sap-int pc)
@@ -321,10 +325,46 @@ EXPERIMENTAL: Interface subject to change."
              (not (eq *timer-thread* thread)))
         (member thread profiled-threads :test #'eq))))
 
+;; Ensure that only one thread at a time will be doing profiling stuff.
+#+(or x86 x86-64)
+(defvar *profiler-lock* (sb-thread:make-mutex :name "Statistical Profiler"))
+
+#+(and win32 x86-64)
+(defun win64-sample-target-threads ()
+  (let* ((lock *profiler-lock*)
+         (samples *samples*)
+         (max-depth (min (samples-max-depth samples) 256)))
+    (unless (sb-thread:mutex-value lock)
+      (sb-thread::with-system-mutex (lock)
+        (with-alien ((trace (array sb-win32:dword64 256)))
+         (dolist (thread (profiled-threads))
+           (let ((m (sb-thread::thread-interruptions-lock thread)))
+             (when (sb-thread::%try-mutex m sb-thread:*current-thread*)
+               (unwind-protect
+                    (when (sb-thread::thread-%alive-p thread)
+                      (pushnew thread (samples-sampled-threads samples))
+                      (let ((sb-vm-thread (sb-thread::thread-primitive-thread thread))
+                            (handle (sb-sys:sap-ref-word
+                                     (sb-sys:int-sap (sb-thread::thread-os-thread thread))
+                                     (ash 2 sb-vm:word-shift))))
+                        ;; we suspend/resume the thread in foreign code as an
+                        ;; easy way to ensure that GC doesn't interrupt this
+                        ;; thread which would cause a deadlock with the GC
+                        ;; waiting for the suspended thread to react to a
+                        ;; safepoint.
+                        (let ((depth (sb-win32:win64-get-stack-trace sb-vm-thread
+                                                                     (alien-sap trace)
+                                                                     max-depth)))
+                          (when (plusp depth)
+                            (incf (samples-trace-count samples))
+                            (record-trace-start samples)
+                            (dotimes (i depth)
+                              (record samples (int-sap (deref trace i))))
+                            (record-trace-end samples)))))
+                 (sb-thread:release-mutex m))))))))))
+
 #+(and (or x86 x86-64) (not win32))
 (progn
-  ;; Ensure that only one thread at a time will be doing profiling stuff.
-  (defvar *profiler-lock* (sb-thread:make-mutex :name "Statistical Profiler"))
   (defvar *distribution-lock* (sb-thread:make-mutex :name "Wallclock profiling lock"))
 
   #+sb-thread

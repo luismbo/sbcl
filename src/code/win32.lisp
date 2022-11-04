@@ -1218,3 +1218,9 @@ absense."
   (new-sp system-area-pointer :out)
   (new-pc system-area-pointer :out)
   (new-fp system-area-pointer :out))
+
+#+x86-64
+(define-alien-routine ("win64_get_stack_trace" win64-get-stack-trace) int
+  (thread dword64) ; pointer to sb-vm::thread
+  (buffer system-area-pointer)
+  (max-depth int))

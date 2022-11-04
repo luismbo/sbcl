@@ -3491,6 +3491,7 @@ SBCL itself"
                "WAIT-OBJECT-OR-SIGNAL"
                "WRITE-FILE"
                "WIN64-FOREIGN-CALL-CONTEXT"
+               "WIN64-GET-STACK-TRACE"
                "WITH-PROCESS-TIMES")))
 
 ;;; The following symbols may be referenced without seeing a definition

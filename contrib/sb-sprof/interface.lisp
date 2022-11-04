@@ -19,7 +19,7 @@ each trace may actually consist of an arbitrary number of samples, depending
 on the depth of the call stack.")
 (declaim (type sb-int:index *max-samples*))
 
-(defvar *sampling-mode* :cpu
+(defvar *sampling-mode* #+win32 :time #-win32 :cpu
   "Default sampling mode. :CPU for cpu profiling, :ALLOC for allocation
 profiling, and :TIME for wallclock profiling.")
 (declaim (type sampling-mode *sampling-mode*))
@@ -129,7 +129,6 @@ The following keyword args are recognized:
 
 (defvar *timer* nil)
 
-#-win32
 (defun start-profiling (&key (max-samples *max-samples*)
                         (mode *sampling-mode*)
                         (sample-interval *sample-interval*)
@@ -184,6 +183,7 @@ The following keyword args are recognized:
         (multiple-value-bind (secs rest)
             (truncate sample-interval)
           (values secs (truncate (* rest 1000000))))
+      #+win32 (declare (ignore secs usecs))
       (setf *sampling* sampling
             *samples* (make-samples :start-time (get-internal-real-time)
                                     :max-depth max-depth
@@ -193,6 +193,7 @@ The following keyword args are recognized:
                                     :mode mode))
       (enable-call-counting)
       (setf *profiled-threads* threads)
+      #-win32
       (sb-sys:enable-interrupt sb-unix:sigprof
                                #'sigprof-handler
                                :synchronous t)
@@ -211,22 +212,31 @@ The following keyword args are recognized:
            #-sb-thread
            (setf sb-vm:*alloc-signal* alloc-signal)))
         (:cpu
+         #+win32
+         (error ":CPU profiling is currently unsupported on Windows")
+         #-win32
          (unix-setitimer :profile secs usecs secs usecs))
         (:time
-         #+sb-thread
-         (let ((setup (sb-thread:make-semaphore :name "Timer thread setup semaphore")))
-           (setf *timer-thread*
-                 (sb-thread:make-thread (lambda ()
-                                          (sb-thread:wait-on-semaphore setup)
-                                          (loop while (eq sb-thread:*current-thread* *timer-thread*)
-                                                do (sleep 1.0)))
-                                        :name "SB-SPROF wallclock timer thread"))
-           (sb-thread:signal-semaphore setup))
-         #-sb-thread
-         (setf *timer-thread* nil)
-         (setf *timer* (make-timer #'thread-distribution-handler :name "SB-PROF wallclock timer"
-                                   :thread *timer-thread*))
-         (schedule-timer *timer* sample-interval :repeat-interval sample-interval)))
+         #+(and win32 (not x86-64))
+         (error ":TIME profiling is currently unsupported on non-x64 Windows")
+         #-(and win32 (not x86-64))
+         (progn
+           #+sb-thread
+           (let ((setup (sb-thread:make-semaphore :name "Timer thread setup semaphore")))
+             (setf *timer-thread*
+                   (sb-thread:make-thread (lambda ()
+                                            (sb-thread:wait-on-semaphore setup)
+                                            (loop while (eq sb-thread:*current-thread* *timer-thread*)
+                                                  do (sleep 1.0)))
+                                          :name "SB-SPROF wallclock timer thread"))
+             (sb-thread:signal-semaphore setup))
+           #-sb-thread
+           (setf *timer-thread* nil)
+           (setf *timer* (make-timer #-win32 #'thread-distribution-handler
+                                     #+win32 #'win64-sample-target-threads
+                                     :name "SB-PROF wallclock timer"
+                                     :thread *timer-thread*))
+           (schedule-timer *timer* sample-interval :repeat-interval sample-interval))))
       (setq *profiling* mode)))
   (values))
 
@@ -244,6 +254,7 @@ The following keyword args are recognized:
          #-sb-thread
          (setf sb-vm:*alloc-signal* nil))
         (:cpu
+         #-win32
          (unix-setitimer :profile 0 0 0 0))
         (:time
          (unschedule-timer *timer*)
