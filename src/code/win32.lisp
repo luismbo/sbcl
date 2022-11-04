@@ -1208,3 +1208,13 @@ absense."
                 name
                 (when include-displacement
                   (or displacement module-displacement)))))))
+
+#+x86-64
+(define-alien-routine ("win64_foreign_call_context" win64-foreign-call-context)
+  lispbool
+  (sp system-area-pointer)
+  (pc system-area-pointer)
+  (fp system-area-pointer)
+  (new-sp system-area-pointer :out)
+  (new-pc system-area-pointer :out)
+  (new-fp system-area-pointer :out))

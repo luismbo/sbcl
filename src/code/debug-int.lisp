@@ -336,6 +336,18 @@
             "~S~:[~;, interrupted~]"
             (debug-fun-name (frame-debug-fun obj))
             (compiled-frame-escaped obj))))
+
+(defstruct (foreign-frame
+            (:include compiled-frame)
+            (:constructor make-foreign-frame
+                (pointer up debug-fun code-location number
+                 #+(and win32 x86-64) rip
+                 #+(and win32 x86-64) rsp
+                 #+(and win32 x86-64) rbp
+                 &optional escaped)))
+  #+(and win32 x86-64) (rip nil :type system-area-pointer)
+  #+(and win32 x86-64) (rsp nil :type system-area-pointer)
+  #+(and win32 x86-64) (rbp nil :type system-area-pointer))
 
 
 ;;; This maps SB-C::COMPILED-DEBUG-FUNs to
@@ -649,6 +661,34 @@
         (values nil (int-sap 0) (int-sap 0)))))
 
 ) ; #+x86 PROGN
+
+#+(and win32 x86-64)
+(defun win64-compute-calling-frame (frame)
+  (when (foreign-frame-p frame)
+    (multiple-value-bind (ok rsp rip rbp)
+        (sb-win32:win64-foreign-call-context (foreign-frame-rsp frame)
+                                             (foreign-frame-rip frame)
+                                             (foreign-frame-rbp frame))
+      (when (and ok
+                 (not (sap= rip (foreign-frame-rip frame)))
+                 (control-stack-pointer-valid-p rsp)
+                 (ra-pointer-valid-p rip))
+        (cond (;; if we've reached one of thunks defined in
+               ;; set_up_win64_seh_thunk(), the value RIP would be stored in R15
+               ;; at this point, but we can't reliably recover it, so use
+               ;; FIND-SAVED-FRAME-DOWN instead to find it via
+               ;; SB-ALIEN-INTERNALS:*SAVED-FP*.
+               (or (<= win64-seh-data-addr (sap-int rip) (+ win64-seh-data-addr 16))
+                   ;; XXX: when can this happen?
+                   (code-header-from-pc rip))
+               (find-saved-frame-down (foreign-frame-rsp frame) frame))
+              (t
+               (let ((d-fun (make-bogus-debug-fun (foreign-function-backtrace-name rip))))
+                 (make-foreign-frame rbp frame d-fun
+                                     (code-location-from-pc d-fun 0 nil)
+                                     (1+ (frame-number frame))
+                                     rip rsp rbp))))))))
+
 
 ;;; Return the top frame of the control stack as it was before calling
 ;;; this function.
@@ -794,12 +834,14 @@
                     frame))
                   #+(or x86 x86-64)
                   (bogus-debug-fun
-                   (let ((fp (frame-pointer frame)))
-                     (when (control-stack-pointer-valid-p fp)
-                       (multiple-value-bind (ok ra ofp) (x86-call-context fp)
-                         (if ok
-                             (compute-calling-frame ofp ra frame)
-                             (find-saved-frame-down fp frame)))))))))
+                   (or #+(and win32 x86-64)
+                       (win64-compute-calling-frame frame)
+                       (let ((fp (frame-pointer frame)))
+                         (when (control-stack-pointer-valid-p fp)
+                           (multiple-value-bind (ok ra ofp) (x86-call-context fp)
+                             (if ok
+                                 (compute-calling-frame ofp ra frame)
+                                 (find-saved-frame-down fp frame))))))))))
         down)))
 
 (defun foreign-function-backtrace-name (sap)
@@ -899,28 +941,41 @@
              (unless code
                (setf code :foreign-function
                      pc-offset 0))))
-      (let ((d-fun (case code
-                     (:undefined-function
-                      (make-bogus-debug-fun
-                       "undefined function"))
-                     (:foreign-function
-                      (make-bogus-debug-fun
-                       (foreign-function-backtrace-name ra)))
-                     ((nil)
-                      (make-bogus-debug-fun
-                       "bogus stack frame"))
-                     (t
-                      (debug-fun-from-pc code pc-offset escaped)))))
+      (let* ((d-fun (case code
+                      (:undefined-function
+                       (make-bogus-debug-fun
+                        "undefined function"))
+                      (:foreign-function
+                       (make-bogus-debug-fun
+                        (foreign-function-backtrace-name ra)))
+                      ((nil)
+                       (make-bogus-debug-fun
+                        "bogus stack frame"))
+                      (t
+                       (debug-fun-from-pc code pc-offset escaped))))
+             (code-location (code-location-from-pc d-fun pc-offset escaped))
+             (frame-number (if up-frame (1+ (frame-number up-frame)) 0))
+             ;; If we have an interrupt-context that's not on our stack at all,
+             ;; and we're computing the from from a saved FP, we're probably
+             ;; looking at an interrupted syscall.
+             (escaped* (or escaped (and savedp off-stack))))
         (/noshow0 "returning MAKE-COMPILED-FRAME from COMPUTE-CALLING-FRAME")
-        (make-compiled-frame caller up-frame d-fun
-                             (code-location-from-pc d-fun pc-offset
-                                                    escaped)
-                             (if up-frame (1+ (frame-number up-frame)) 0)
-                             ;; If we have an interrupt-context that's not on
-                             ;; our stack at all, and we're computing the
-                             ;; from from a saved FP, we're probably looking
-                             ;; at an interrupted syscall.
-                             (or escaped (and savedp off-stack)))))))
+        (if (eq code :foreign-function)
+            ;; note that, on win64, CALLER will be bogus if UP-FRAME omits the
+            ;; frame pointer. Helpfully, frame pointers are established at
+            ;; foreign/lisp boundaries by call_into_lisp().
+            (make-foreign-frame caller up-frame d-fun code-location frame-number
+                                ;; keep track of RIP, RSP and RBP so that we can
+                                ;; walk foreign frames using RtlVirtualUnwind().
+                                ;; If the frame pointer hasn't been omitted,
+                                ;; RBP+16 should recover the value of RSP for
+                                ;; the caller.
+                                #+(and win32 x86-64) ra
+                                #+(and win32 x86-64) (sap+ (frame-pointer up-frame) 16)
+                                #+(and win32 x86-64) caller
+                                escaped*)
+            (make-compiled-frame caller up-frame d-fun code-location
+                                 frame-number escaped*))))))
 
 (defun nth-interrupt-context (n)
   (declare (muffle-conditions compiler-note))

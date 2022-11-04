@@ -3490,6 +3490,7 @@ SBCL itself"
                "UNMAP-VIEW-OF-FILE"
                "WAIT-OBJECT-OR-SIGNAL"
                "WRITE-FILE"
+               "WIN64-FOREIGN-CALL-CONTEXT"
                "WITH-PROCESS-TIMES")))
 
 ;;; The following symbols may be referenced without seeing a definition

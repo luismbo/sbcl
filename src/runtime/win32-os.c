@@ -2473,6 +2473,47 @@ os_cancel_wtimer(HANDLE handle)
 }
 #endif
 
+#ifdef LISP_FEATURE_X86_64
+BOOL
+win64_foreign_call_context(void *rsp, void *rip, void *rbp,
+                           void **new_rsp /*out*/, void **new_rip /*out*/,
+                           void **new_rbp /*out*/)
+{
+    CONTEXT context;
+    memset(&context, 0, sizeof(CONTEXT));
+    context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    context.Rbp = (DWORD64) rbp;
+    context.Rsp = (DWORD64) rsp;
+    context.Rip = (DWORD64) rip;
+
+    UNWIND_HISTORY_TABLE unwind_history_table;
+    memset(&unwind_history_table, 0, sizeof(UNWIND_HISTORY_TABLE));
+
+    ULONG64 imgbase;
+    PRUNTIME_FUNCTION rfn;
+    rfn = RtlLookupFunctionEntry(context.Rip, &imgbase, &unwind_history_table);
+
+    if (rfn) {
+        PVOID handler_data;
+        ULONG64 establisher_frame;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, imgbase, context.Rip, rfn, &context,
+                         &handler_data, &establisher_frame, NULL);
+
+        if (context.Rip) {
+            *new_rip = (void *) context.Rip;
+            *new_rsp = (void *) context.Rsp;
+            *new_rbp = (void *) context.Rbp;
+            return TRUE;
+        }
+    }
+
+    *new_rip = NULL;
+    *new_rsp = NULL;
+    *new_rbp = NULL;
+    return FALSE;
+}
+#endif
+
 /* DbgHelp functions are not thread-safe, so we must synchronise them. */
 static pthread_mutex_t dbghelp_lock = PTHREAD_MUTEX_INITIALIZER;
 static BOOL win32_sym_initialized_p = FALSE;
