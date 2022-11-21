@@ -98,12 +98,12 @@
                 vector)
             index)))
 
-(defun record-trace-start (samples)
+(defun record-trace-start (samples &optional (thread sb-thread:*current-thread*))
   ;; Mark the start of the trace.
   (multiple-value-bind (vector index) (ensure-samples-vector samples)
     (let ((trace-start (cons 'trace-start nil)))
       (setf (aref vector index)       trace-start
-            (aref vector (+ index 1)) sb-thread:*current-thread*
+            (aref vector (+ index 1)) thread
             (aref vector (+ index 2)) (get-internal-real-time))
       (setf (samples-index samples)       (+ index +elements-per-trace-start+)
             (samples-trace-start samples) trace-start))))
@@ -360,7 +360,7 @@ EXPERIMENTAL: Interface subject to change."
                                                                      max-depth)))
                           (when (plusp depth)
                             (incf (samples-trace-count samples))
-                            (record-trace-start samples)
+                            (record-trace-start samples thread)
                             (dotimes (i depth)
                               (record samples (int-sap (deref trace i))))
                             (record-trace-end samples)))))

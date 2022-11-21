@@ -18,6 +18,10 @@
    #:*report-sort-by* #:*report-sort-order*
    #:report
 
+   ;; Exporting to the Firefox Profiler
+   #:export-to-firefox-profiler-json
+   #:export-to-firefox-profiler-json-stream
+
    ;; Interface
    #:*sample-interval* #:*max-samples* #:*alloc-interval*
    #:start-profiling #:stop-profiling #:with-profiling
