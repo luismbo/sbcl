@@ -122,6 +122,8 @@
 
 ;;; Trace and sample and access functions
 
+(defvar *foreign-function-name-cache*)
+
 (defun map-traces (function samples)
   "Call FUNCTION on each trace in SAMPLES
 
@@ -139,7 +141,8 @@ EXPERIMENTAL: Interface subject to change."
   (let ((function (sb-kernel:%coerce-callable-to-fun function))
         (vector (samples-vector samples))
         (index (samples-index samples))
-        (start-time (samples-start-time samples)))
+        (start-time (samples-start-time samples))
+        (*foreign-function-name-cache* (make-hash-table)))
     (when (plusp index)
       (sb-int:aver (typep (aref vector 0) '(cons (eql trace-start) index)))
       (loop for start = 0 then end
@@ -150,6 +153,14 @@ EXPERIMENTAL: Interface subject to change."
                           internal-time-units-per-second)
             do (let ((trace (list vector start end)))
                  (funcall function thread time trace))))))
+
+(defun foreign-function-name (pc)
+  (or (gethash pc *foreign-function-name-cache*)
+      (setf (gethash pc *foreign-function-name-cache*)
+            (let ((name #+win32 (sb-win32:symbol-from-address pc :include-displacement nil)
+                        #-win32 (sap-foreign-symbol (int-sap pc))))
+              (format nil "foreign function ~a"
+                      (or name (format nil "#x~x" pc)))))))
 
 (defun map-trace-samples (function trace)
   "Call FUNCTION on each sample in TRACE.
@@ -170,7 +181,11 @@ EXPERIMENTAL: Interface subject to change."
             by +elements-per-sample+
             for info = (aref samples i)
             for pc-or-offset = (aref samples (1+ i))
-            do (funcall function info pc-or-offset)))))
+            do (funcall function
+                        (if (eq info :foreign)
+                            (foreign-function-name pc-or-offset)
+                            info)
+                        pc-or-offset)))))
 
 (declaim (special *samples*))
 (defun map-all-samples (function &optional (samples *samples*))
@@ -260,15 +275,7 @@ EXPERIMENTAL: Interface subject to change."
   (let ((code (sb-di::code-header-from-pc pc))
         (pc-int (sap-int pc)))
     (cond ((not code)
-           (let ((name #+win32
-                       (sb-win32:symbol-from-address (sap-int pc)
-                                                     :include-displacement nil)
-                       #-win32
-                       (sap-foreign-symbol pc)))
-             (if name
-                 (values (format nil "foreign function ~a" name)
-                         pc-int :foreign)
-                 (values nil pc-int :foreign))))
+           (values :foreign pc-int :foreign))
           ((eq code sb-fasl:*assembler-routines*)
            (values (sb-disassem::find-assembler-routine pc-int)
                    pc-int :asm-routine))
