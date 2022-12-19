@@ -339,8 +339,8 @@
   (let ((elsewhere-count 0))
     (with-lookup-tables ()
       (map-traces
-       (lambda (thread time trace)
-         (declare (ignore thread time))
+       (lambda (thread time trace #+win32 run-time)
+         (declare (ignore thread time run-time))
          (let ((visited-nodes '())
                (depth 0)
                (caller nil))
@@ -486,8 +486,8 @@
 (defun make-call-tree-1 ()
   (let ((root (make-tree-node :name "<root>")))
     (map-traces
-     (lambda (thread time trace)
-       (declare (ignore thread time))
+     (lambda (thread time trace #+win32 run-time)
+       (declare (ignore thread time run-time))
        (incf (tree-node-accrued-count root))
        (let ((node root))
          (map-trace-samples
@@ -604,7 +604,7 @@
         (setf (fp-node-func (fp-thread-root-node fp-thread))
               (make-fp-func :id 0 :name "<root>" :kind :foreign))))
     (map-traces
-     (lambda (thread time trace)
+     (lambda (thread time trace #+win32 run-time)
        (let ((fp (gethash thread threads)))
          (let ((node (fp-thread-root-node fp)))
            (map-trace-samples
@@ -638,9 +638,15 @@
                               ffunc))))
                 (setq node match)))
             trace)
-           ;; XXX: review 1000
-           (push (cons node (float (* time 1000) 1.0))
-                 (fp-thread-samples fp)))))
+           (let ((previous-run-time (gethash thread thread->previous-run-time)))
+             (setf (gethash thread thread->previous-run-time) run-time)
+             (push (list node
+                         ;; seconds
+                         time
+                         ;; 100ns units
+                         (when previous-run-time
+                           (- run-time previous-run-time)))
+                   (fp-thread-samples fp))))))
      *samples*)
     (loop for fp being the hash-values of threads
           do (setf (fp-thread-samples fp) (nreverse (fp-thread-samples fp)))
@@ -912,11 +918,14 @@
                           (json-property "eventDelay"
                             (json-array
                               (loop repeat sample-count do (json-null))))
-                          ;; TODO: compute CPU delta
                           (json-property "threadCPUDelta"
                             (json-array
-                              (json-null)
-                              (loop repeat (1- sample-count) do (json-number 1)))))))
+                              ;; XXX: use proper fp-sample object instead of list
+                              (loop for (nil nil run-time-delta) in (fp-thread-samples th)
+                                    ;; XXX: use doubles here.
+                                    do (if run-time-delta
+                                           (json-number (float (* run-time-delta 100) 1.0))
+                                           (json-null))))))))
                     (json-property "stringArray"
                       (json-array
                         (mapc #'json-string (reverse strings))))))))))))

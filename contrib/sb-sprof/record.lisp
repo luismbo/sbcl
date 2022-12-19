@@ -19,7 +19,8 @@
 ;;; 0 the trace start marker (trace-start . END-INDEX)
 ;;; 1 the current thread, an SB-THREAD:THREAD instance
 ;;; 2 the current internal real time
-(defconstant +elements-per-trace-start+ 3)
+;;; (XXX: win32-only for now) 3 the current run time in 100-nanosecond units.
+(defconstant +elements-per-trace-start+ #+win32 4 #-win32 3)
 
 (declaim (inline make-sample-vector))
 (defun make-sample-vector (max-samples)
@@ -98,13 +99,16 @@
                 vector)
             index)))
 
-(defun record-trace-start (samples &optional (thread sb-thread:*current-thread*))
+(defun record-trace-start (samples &optional (thread sb-thread:*current-thread*)
+                                             #+win32 run-time)
   ;; Mark the start of the trace.
   (multiple-value-bind (vector index) (ensure-samples-vector samples)
     (let ((trace-start (cons 'trace-start nil)))
       (setf (aref vector index)       trace-start
             (aref vector (+ index 1)) thread
             (aref vector (+ index 2)) (get-internal-real-time))
+      #+win32
+      (setf (aref vector (+ index 3)) run-time)
       (setf (samples-index samples)       (+ index +elements-per-trace-start+)
             (samples-trace-start samples) trace-start))))
 
@@ -152,7 +156,9 @@ EXPERIMENTAL: Interface subject to change."
             for time = (/ (- (aref vector (+ start 2)) start-time)
                           internal-time-units-per-second)
             do (let ((trace (list vector start end)))
-                 (funcall function thread time trace))))))
+                 (funcall function
+                          thread time trace
+                          #+win32 (aref vector (+ start 3))))))))
 
 (defun foreign-function-name (pc)
   (or (gethash pc *foreign-function-name-cache*)
@@ -200,8 +206,8 @@ The lambda list of FUNCTION has to be compatible to
 SAMPLES is usually the value of *SAMPLES* after a profiling run.
 
 EXPERIMENTAL: Interface subject to change."
-  (sb-int:dx-flet ((do-trace (thread time trace)
-                     (declare (ignore thread time))
+  (sb-int:dx-flet ((do-trace (thread time trace #+win32 run-time)
+                     (declare (ignore thread time #+win32 run-time))
                      (map-trace-samples function trace)))
     (map-traces #'do-trace samples)))
 
@@ -367,7 +373,8 @@ EXPERIMENTAL: Interface subject to change."
                                                                      max-depth)))
                           (when (plusp depth)
                             (incf (samples-trace-count samples))
-                            (record-trace-start samples thread)
+                            (sb-win32::with-thread-times handle (creation-time exit-time kernel-time user-time)
+                              (record-trace-start samples thread (+ user-time kernel-time)))
                             (dotimes (i depth)
                               (record samples (int-sap (deref trace i))))
                             (record-trace-end samples)))))

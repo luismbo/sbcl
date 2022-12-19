@@ -577,6 +577,23 @@
                (addr ,kernel-time)
                (addr ,user-time))))
 
+;; XXX: to be discarded when forward-porting since we'll probably do this in C
+;; rather than Lisp.
+(defmacro with-thread-times (handle (creation-time exit-time kernel-time user-time)
+                             &body forms)
+  `(with-alien ((,creation-time filetime)
+                (,exit-time filetime)
+                (,kernel-time filetime)
+                (,user-time filetime))
+     (syscall* (("GetThreadTimes") handle (* filetime) (* filetime)
+                (* filetime) (* filetime))
+               (progn ,@forms)
+               ,handle
+               (addr ,creation-time)
+               (addr ,exit-time)
+               (addr ,kernel-time)
+               (addr ,user-time))))
+
 (let ((epoch 0))
   (declare (unsigned-byte epoch))
   ;; FIXME: For optimization ideas see the unix implementation.
