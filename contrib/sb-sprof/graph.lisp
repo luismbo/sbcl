@@ -727,6 +727,7 @@
 
 ;; TODO: review that every required property is included
 (defun export-to-firefox-profiler-json-stream (stream &key extra-info)
+  (stop-profiling)
   (with-json-output stream
     (json-object
       (json-property "meta"
