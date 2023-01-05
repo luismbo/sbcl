@@ -5,7 +5,7 @@
 
 (in-package #:sb-sprof)
 
-(defvar *sample-interval* 0.01
+(defvar *sample-interval* 0.001
   "Default number of seconds between samples.")
 (declaim (type (real (0)) *sample-interval*))
 
@@ -13,7 +13,7 @@
   "Default number of allocation region openings between samples.")
 (declaim (type (integer (0)) *alloc-interval*))
 
-(defvar *max-samples* 50000
+(defvar *max-samples* 500000
   "Default number of traces taken. This variable is somewhat misnamed:
 each trace may actually consist of an arbitrary number of samples, depending
 on the depth of the call stack.")
