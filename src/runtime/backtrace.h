@@ -26,16 +26,22 @@ thread_stack_pointer_p(struct thread *thread, void *p)
     uword_t stack_alignment = sizeof(void*);
     void *stack_start;
 
+#ifdef LISP_FEATURE_WIN32
+    stack_start = (void *) thread->control_stack_start;
+#else
     if (altstack_pointer_p(thread, p))
         return 1;
 
     if (altstack_pointer_p(thread, &p)) {
         stack_start = (void *) thread->control_stack_start;
     } else {
+        // FIXME: this isn't right, because `thread' is not the current thread.
+
         /* Use the current frame address, since there should be no
          * relevant frames below. */
         stack_start = &p;
     }
+#endif
     return p >= stack_start
         && p < (void *) thread->control_stack_end
         && (((uword_t) p) & (stack_alignment-1)) == 0;
