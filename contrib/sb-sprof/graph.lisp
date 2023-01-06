@@ -597,7 +597,9 @@
 
 (defun collect-firefox-profiler-data ()
   (let ((threads (make-hash-table))
-        (thread->previous-run-time (make-hash-table)))
+        (thread->previous-run-time (make-hash-table))
+        (thread->previous-time (make-hash-table))
+        (discarded 0))
     (dolist (thread (samples-sampled-threads *samples*))
       (let ((fp-thread (make-fp-thread :thread thread)))
         (setf (gethash thread threads) fp-thread)
@@ -605,58 +607,68 @@
               (make-fp-func :id 0 :name "<root>" :kind :foreign))))
     (map-traces
      (lambda (thread time trace #+win32 run-time)
-       (let ((fp (gethash thread threads)))
-         (let ((node (fp-thread-root-node fp)))
-           (map-trace-samples
-            (lambda (debug-info pc-offset)
-              (declare (ignore pc-offset))
-              (multiple-value-bind (match new)
-                  (find-or-make-fp-node node debug-info)
-                (when new
-                  ;; XXX: move this bookkeeping to `find-or-make-fp-node'
-                  (setf (fp-node-id match) (incf (fp-thread-counter fp)))
-                  (push match (fp-thread-nodes fp))
-                  (setf (fp-node-func match)
-                        (or (gethash (fp-node-name match) (fp-thread-name->func fp))
-                            ;; XXX: move to helper function
-                            (let* ((kind (if (stringp (fp-node-debug-info match))
-                                             :foreign
-                                             :lisp))
-                                   (ffunc (make-fp-func :id (incf (fp-thread-func-counter fp))
-                                                        :name (ecase kind
-                                                                (:lisp
-                                                                 (string-downcase
-                                                                  (format nil "~a" (fp-node-name match))))
-                                                                (:foreign
-                                                                 (maybe-skip-prefix "foreign function "
-                                                                                    (fp-node-name match))))
-                                                        :kind kind
-                                                        :node match)))
-                              (setf (gethash (fp-node-name match) (fp-thread-name->func fp))
-                                    ffunc)
-                              (push ffunc (fp-thread-funcs fp))
-                              ffunc))))
-                (setq node match)))
-            trace)
-           (let ((previous-run-time (gethash thread thread->previous-run-time)))
-             (setf (gethash thread thread->previous-run-time) run-time)
-             (push (list node
-                         ;; seconds
-                         time
-                         ;; 100ns units
-                         (when previous-run-time
-                           (- run-time previous-run-time)))
-                   (fp-thread-samples fp))))))
+       ;; XXX: as the sampling rate approaches INTERNAL-TIME-UNITS-PER-SECOND,
+       ;; we may sometimes see traces with repeated timestamps. The Firefox
+       ;; Profiler does not tolerate this one bit. Discard such traces.
+       (let ((repeated (eql (gethash thread thread->previous-time) time)))
+         (when repeated
+           (incf discarded))
+         (unless repeated
+           (setf (gethash thread thread->previous-time) time)
+           (let ((fp (gethash thread threads)))
+             (when fp
+               (let ((node (fp-thread-root-node fp)))
+                 (map-trace-samples
+                  (lambda (debug-info pc-offset)
+                    (declare (ignore pc-offset))
+                    (multiple-value-bind (match new)
+                        (find-or-make-fp-node node debug-info)
+                      (when new
+                        ;; XXX: move this bookkeeping to `find-or-make-fp-node'
+                        (setf (fp-node-id match) (incf (fp-thread-counter fp)))
+                        (push match (fp-thread-nodes fp))
+                        (setf (fp-node-func match)
+                              (or (gethash (fp-node-name match) (fp-thread-name->func fp))
+                                  ;; XXX: move to helper function
+                                  (let* ((kind (if (stringp (fp-node-debug-info match))
+                                                   :foreign
+                                                   :lisp))
+                                         (ffunc (make-fp-func :id (incf (fp-thread-func-counter fp))
+                                                              :name (ecase kind
+                                                                      (:lisp
+                                                                       (string-downcase
+                                                                        (format nil "~a" (fp-node-name match))))
+                                                                      (:foreign
+                                                                       (maybe-skip-prefix "foreign function "
+                                                                                          (fp-node-name match))))
+                                                              :kind kind
+                                                              :node match)))
+                                    (setf (gethash (fp-node-name match) (fp-thread-name->func fp))
+                                          ffunc)
+                                    (push ffunc (fp-thread-funcs fp))
+                                    ffunc))))
+                      (setq node match)))
+                  trace)
+                 (let ((previous-run-time (gethash thread thread->previous-run-time)))
+                   (setf (gethash thread thread->previous-run-time) run-time)
+                   (push (list node
+                               ;; seconds
+                               time
+                               ;; 100ns units
+                               (when previous-run-time
+                                 (- run-time previous-run-time)))
+                         (fp-thread-samples fp)))))))))
      *samples*)
-    (loop for fp being the hash-values of threads
-          do (setf (fp-thread-samples fp) (nreverse (fp-thread-samples fp)))
-             (setf (fp-thread-funcs fp)
-                   (cons (fp-node-func (fp-thread-root-node fp))
-                         (nreverse (fp-thread-funcs fp))))
-             (setf (fp-thread-nodes fp)
-                   (cons (fp-thread-root-node fp)
-                         (nreverse (fp-thread-nodes fp))))
-          collect fp)))
+    (values (loop for fp being the hash-values of threads
+                  do (setf (fp-thread-samples fp) (nreverse (fp-thread-samples fp)))
+                     (setf (fp-thread-funcs fp)
+                           (cons (fp-node-func (fp-thread-root-node fp))
+                                 (nreverse (fp-thread-funcs fp))))
+                     (setf (fp-thread-nodes fp)
+                           (cons (fp-thread-root-node fp)
+                                 (nreverse (fp-thread-nodes fp))))
+                  collect fp)
+            discarded)))
 
 (defvar *json-comma-needed* nil)
 (defvar *json-stream*)
