@@ -747,8 +747,10 @@
           (json-property "interval"
             (json-number (* 1000 (samples-sample-interval *samples*))))
           (json-property "startTime"
-            (json-number (- 3878041714  ; TODO: add to *SAMPLES*
-                            (encode-universal-time 0 0 0 1 1 1970 0))))
+            ;; TODO: store profiling time rather than exportation time
+            (json-number (* 1000
+                            (- (get-universal-time)
+                               (encode-universal-time 0 0 0 1 1 1970 0)))))
           (json-property "product"
             (json-string (format nil "SBCL ~a" (lisp-implementation-version))))
           (json-property "categories"
