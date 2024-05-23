@@ -4,6 +4,9 @@
 (in-package "SB-WIN32")
 
 (defconstant input-record-size 20) ; #x14
+(defconstant max-sym-name 2000) ; #x7d0
+(defconstant symbol-info-size 88) ; #x58
+(defconstant imagehlp-module64-size 1680) ; #x690
 (defconstant MAX_PATH 260) ; #x104
 ;;; CSIDL
 (defconstant CSIDL_DESKTOP 0) ; #x0
@@ -110,6 +113,7 @@
 ;;; Windows Types
 (define-alien-type int-ptr (signed 32))
 (define-alien-type dword (unsigned 32))
+(define-alien-type dword64 (unsigned 64))
 (define-alien-type bool (signed 32))
 (define-alien-type uint (unsigned 32))
 (define-alien-type ulong (unsigned 32))
@@ -181,7 +185,7 @@
 (define-alien-type mode-t (unsigned 16))
 (define-alien-type wst-dev-t (unsigned 32))
 (define-alien-type wst-ino-t (unsigned 16))
-(define-alien-type wst-off-t (unsigned 32))
+(define-alien-type wst-off-t (signed 32))
 (define-alien-type wst-blksize-t (unsigned 32))
 (define-alien-type wst-blkcnt-t (unsigned 32))
 (define-alien-type wst-nlink-t (signed 16))
