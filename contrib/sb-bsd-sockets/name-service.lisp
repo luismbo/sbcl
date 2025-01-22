@@ -23,9 +23,9 @@
     addr))
 
 #-sb-bsd-sockets-addrinfo
-(defun make-host-ent (h &optional errno)
+(defun make-host-ent (h)
   (when (sb-alien:null-alien h)
-    (name-service-error "gethostbyname" errno))
+    (name-service-error "gethostbyname" (socket-errno)))
   (let* ((length (sockint::hostent-length h))
          (aliases (loop for i = 0 then (1+ i)
                         for al = (sb-alien:deref (sockint::hostent-aliases h) i)
