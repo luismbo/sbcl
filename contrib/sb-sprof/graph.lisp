@@ -683,9 +683,24 @@
   (json-maybe-write-comma)
   (write-char #\" *json-stream*)
   (loop for ch across string
-        when (member ch '(#\" #\\))
-          do (write-char #\\ *json-stream*)
-        do (write-char ch *json-stream*))
+        for replacement = (cdr (assoc ch '((#\\ . "\\\\")
+                                           (#\" . "\\\"")
+                                           (#\Backspace . "\\b")
+                                           (#\Page . "\\f")
+                                           (#\Newline . "\\n")
+                                           (#\Return . "\\r")
+                                           (#\Tab . "\\t"))))
+        do (cond (replacement
+                  (write-string replacement *json-stream*))
+                 ((<= #x0000 (char-code ch) #x001F)
+                  (format *json-stream* "\\u~4,'0X" (char-code ch)))
+                 ((>= (char-code ch) #x010000)
+                  (let* ((offset (- (char-code ch) #x10000))
+                         (upper (+ (ldb (byte 10 10) offset) #xD800))
+                         (lower (+ (ldb (byte 10 0) offset) #xDC00)))
+                    (format *json-stream* "\\u~4,'0X\\u~4,'0X" upper lower)))
+                 (t
+                  (write-char ch *json-stream*))))
   (write-char #\" *json-stream*))
 
 (defun json-boolean (bool)
