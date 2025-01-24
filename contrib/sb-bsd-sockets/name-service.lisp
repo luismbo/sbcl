@@ -195,11 +195,11 @@ GET-NAME-SERVICE-ERRNO")
   (let ((*name-service-errno* (get-name-service-errno errno)))
     ;; Comment next to NETDB_INTERNAL in netdb.h says "See errno.".
     ;; This special case treatment hasn't actually been tested yet.
-    (if (and #-win32 (= *name-service-errno* sockint::NETDB-INTERNAL))
-        (socket-error where)
-        (let ((condition
-               (condition-for-name-service-errno *name-service-errno*)))
-          (error condition :errno *name-service-errno* :syscall where)))))
+    #-win32
+    (when (= *name-service-errno* sockint::NETDB-INTERNAL)
+      (socket-error where))
+    (let ((condition (condition-for-name-service-errno *name-service-errno*)))
+      (error condition :errno *name-service-errno* :syscall where))))
 
 (defun addrinfo-error (where error-code)
   (let ((condition (condition-for-name-service-error-code error-code)))
