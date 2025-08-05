@@ -823,6 +823,7 @@
                     (json-property "processName" (json-string argv0))
                     (json-property "tid" (json-number (incf tid))) ; XXX: dummy
                     (json-property "pid" (json-number pid))
+                    (json-property "nativeSymbols" (json-array))
                     (json-property "frameTable"
                       (json-object
                         (json-property "inlineDepth"
