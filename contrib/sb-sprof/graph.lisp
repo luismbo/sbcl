@@ -753,7 +753,7 @@
      (:foreign 2))))
 
 ;; TODO: review that every required property is included
-(defun export-to-firefox-profiler-json-stream (stream &key extra-info)
+(defun export-to-firefox-profiler-json-stream (stream)
   (stop-profiling)
   (with-json-output stream
     (json-object
@@ -873,6 +873,7 @@
                         (json-property "fileName"
                           (json-array
                             (dolist (func (fp-thread-funcs th))
+                              (declare (ignore func))
                               (json-null)
                               #+nil
                               (let ((path (fp-func-path func)))
