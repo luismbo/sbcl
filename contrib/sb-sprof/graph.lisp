@@ -752,7 +752,8 @@
      (:lisp 1)
      (:foreign 2))))
 
-;; TODO: review that every required property is included
+;;; This output format follows the schema defined at
+;;; <https://github.com/firefox-devtools/profiler/blob/main/src/types/profile.js>.
 (defun export-to-firefox-profiler-json-stream (stream)
   (stop-profiling)
   (with-json-output stream
@@ -766,8 +767,7 @@
             (json-number (* 1000
                             (- (get-universal-time)
                                (encode-universal-time 0 0 0 1 1 1970 0)))))
-          (json-property "product"
-            (json-string (format nil "SBCL ~a" (lisp-implementation-version))))
+          (json-property "processType" (json-number 0))
           (json-property "categories"
             (json-array
               (loop for (name color) in '(("Idle" "grey")
@@ -778,7 +778,11 @@
                          (json-property "color" (json-string color))
                          (json-property "subcategories"
                            (json-array (json-string "Other")))))))
-          (json-property "preprocessedProfileVersion" (json-number 43))
+          (json-property "product"
+            (json-string (format nil "SBCL ~a" (lisp-implementation-version))))
+          (json-property "stackwalk" (json-number 0))
+          (json-property "version" (json-number 31))
+          (json-property "preprocessedProfileVersion" (json-number 57))
           (json-property "markerSchema" (json-array))
           (json-property "sampleUnits"
             (json-object
@@ -800,167 +804,192 @@
                       (json-property "label" (json-string "entry"))
                       (json-property "format" (json-string "string"))
                       (json-property "value" (json-string "value"))))))))))
-      (json-property "threads"
-        (json-array
-          (let ((argv0 (file-namestring
-                        (parse-native-namestring (first *posix-argv*))))
-                (pid (unix-getpid))
-                (tid 0))
-            (dolist (th (collect-firefox-profiler-data))
-              ;; TODO: move string->id to abstraction
-              (let ((string-id -1)
-                    (string->id (make-hash-table :test 'equal))
-                    (strings nil))
-                (flet ((register-string (string)
-                         (or (gethash string string->id)
-                             (progn
-                               (push string strings)
-                               (setf (gethash string string->id) (incf string-id))))))
-                  (register-string "<root>")
-                  (json-object
-                    (json-property "name"
-                      (json-string (sb-thread:thread-name (fp-thread-thread th))))
-                    (json-property "processName" (json-string argv0))
-                    (json-property "tid" (json-number (incf tid))) ; XXX: dummy
-                    (json-property "pid" (json-number pid))
-                    (json-property "nativeSymbols" (json-array))
-                    (json-property "frameTable"
-                      (json-object
-                        (json-property "inlineDepth"
-                          (json-array
-                            (loop repeat (1+ (fp-thread-func-counter th))
-                                  do (json-number 0))))
-                        (json-property "category"
-                          (json-array
-                            (mapc #'emit-fp-func-category (fp-thread-funcs th))))
-                        (json-property "subcategory"
-                          (json-array
-                            (loop repeat (1+ (fp-thread-func-counter th))
-                                  do (json-number 0))))
-                        (json-property "func"
-                          (json-array
-                            (loop for i from 0
-                                  for func in (fp-thread-funcs th)
-                                  do (assert (eql i (fp-func-id func)))
-                                     (json-number i))))
-                        (json-property "innerWindowID"
-                          (json-array
-                            (loop repeat (1+ (fp-thread-func-counter th))
-                                  do (json-number 0))))
-                        (json-property "implementation"
-                          (json-array
-                            (loop repeat (1+ (fp-thread-func-counter th))
-                                  do (json-null))))
-                        (json-property "length"
-                          (json-number (1+ (fp-thread-func-counter th))))))
-                    (json-property "funcTable"
-                      (json-object
-                        (json-property "isJS"
-                          (json-array
-                            (loop repeat (1+ (fp-thread-func-counter th))
-                                  do (json-boolean nil))))
-                        (json-property "relevantForJS"
-                          (json-array
-                            (loop repeat (1+ (fp-thread-func-counter th))
-                                  do (json-boolean nil))))
-                        (json-property "name"
-                          (json-array
-                            (dolist (func (fp-thread-funcs th))
-                              (json-number (register-string (fp-func-name func))))))
-                        (json-property "resource"
-                          (json-array
-                            (loop repeat (1+ (fp-thread-func-counter th))
-                                  do (json-number -1))))
-                        (json-property "fileName"
-                          (json-array
-                            (dolist (func (fp-thread-funcs th))
-                              (declare (ignore func))
-                              (json-null)
-                              #+nil
-                              (let ((path (fp-func-path func)))
-                                (if path
-                                    (json-number (register-string path))
-                                    (json-null))))))
-                        (json-property "lineNumber"
-                          (json-array
-                            (loop repeat (1+ (fp-thread-func-counter th))
-                                  do (json-number 0))))
-                        (json-property "columnNumber"
-                          (json-array
-                            (loop repeat (1+ (fp-thread-func-counter th))
-                                  do (json-number 0))))
-                        (json-property "length"
-                          (json-number (1+ (fp-thread-func-counter th))))))
-                    (json-property "resourceTable"
-                      (json-object
-                        (json-property "lib" (json-array))
-                        (json-property "name" (json-array))
-                        (json-property "host" (json-array))
-                        (json-property "type" (json-array))
-                        (json-property "length" (json-number 0))))
-                    (json-property "stackTable"
-                      (json-object
-                        (json-property "frame"
-                          (json-array
-                            (dolist (node (fp-thread-nodes th))
-                              (json-number (fp-func-id (fp-node-func node))))))
-                        (json-property "category"
-                          (json-array
-                            (dolist (node (fp-thread-nodes th))
-                              (emit-fp-func-category (fp-node-func node)))))
-                        (json-property "subcategory"
-                          (json-array
-                            (dolist (node (fp-thread-nodes th))
-                              (declare (ignore node))
-                              (json-number 0))))
-                        (json-property "prefix"
-                          (json-array
-                            (dolist (node (fp-thread-nodes th))
-                              (let ((parent (fp-node-parent node)))
-                                (if parent
-                                    (json-number (fp-node-id parent))
-                                    (json-null))))))
-                        (json-property "length"
-                          (json-number (length (fp-thread-nodes th))))))
-                    (json-property "markers"
-                      (json-object
-                        (json-property "data" (json-array))
-                        (json-property "name" (json-array))
-                        (json-property "startTime" (json-array))
-                        (json-property "endTime" (json-array))
-                        (json-property "phase" (json-array))
-                        (json-property "category" (json-array))
-                        (json-property "length" (json-number 0))))
-                    (json-property "samples"
-                      (json-object
-                        (let ((sample-count (length (fp-thread-samples th))))
+      (json-property "libs" (json-array))
+      ;; TODO: move string->id to abstraction
+      (let ((string-id -1)
+            (string->id (make-hash-table :test 'equal))
+            (strings nil))
+        (flet ((register-string (string)
+                 (or (gethash string string->id)
+                     (progn
+                       (push string strings)
+                       (setf (gethash string string->id) (incf string-id))))))
+          (register-string "<root>")
+          (json-property "threads"
+            (json-array
+              (let ((argv0 (file-namestring
+                            (parse-native-namestring (first *posix-argv*))))
+                    (pid (unix-getpid))
+                    (tid 0))
+                (dolist (th (collect-firefox-profiler-data))
+                  (let ()
+                    (json-object
+                      (json-property "processType" (json-string "default"))
+                      (json-property "processStartupTime" (json-number 0))
+                      (json-property "processShutdownTime" (json-null))
+                      (json-property "registerTime" (json-number 0))
+                      (json-property "unregisterTime" (json-null))
+                      (json-property "pausedRanges" (json-array))
+                      (json-property "name"
+                        (json-string (sb-thread:thread-name (fp-thread-thread th))))
+                      (json-property "isMainThread"
+                        (json-boolean (sb-thread:main-thread-p (fp-thread-thread th))))
+                      (json-property "processName" (json-string argv0))
+                      (json-property "tid" (json-number (incf tid))) ; XXX: dummy
+                      (json-property "pid" (json-number pid))
+                      (json-property "nativeSymbols"
+                        (json-object
+                          (json-property "libIndex" (json-array))
+                          (json-property "address" (json-array))
+                          (json-property "name" (json-array))
+                          (json-property "functionSize" (json-array))
+                          (json-property "length" (json-number 0))))
+                      (json-property "frameTable"
+                        (json-object
+                          (json-property "address"
+                            (json-array
+                              (loop repeat (1+ (fp-thread-func-counter th))
+                                    do (json-number -1))))
+                          (json-property "inlineDepth"
+                            (json-array
+                              (loop repeat (1+ (fp-thread-func-counter th))
+                                    do (json-number 0))))
+                          (json-property "category"
+                            (json-array
+                              (mapc #'emit-fp-func-category (fp-thread-funcs th))))
+                          (json-property "subcategory"
+                            (json-array
+                              (loop repeat (1+ (fp-thread-func-counter th))
+                                    do (json-number 0))))
+                          (json-property "func"
+                            (json-array
+                              (loop for i from 0
+                                    for func in (fp-thread-funcs th)
+                                    do (assert (eql i (fp-func-id func)))
+                                       (json-number i))))
+                          (json-property "nativeSymbol"
+                            (json-array
+                              (loop repeat (1+ (fp-thread-func-counter th))
+                                    do (json-null))))
+                          (json-property "innerWindowID"
+                            (json-array
+                              (loop repeat (1+ (fp-thread-func-counter th))
+                                    do (json-number 0))))
+                          (json-property "implementation"
+                            (json-array
+                              (loop repeat (1+ (fp-thread-func-counter th))
+                                    do (json-null))))
+                          (json-property "line"
+                            (json-array
+                              (loop repeat (1+ (fp-thread-func-counter th))
+                                    do (json-null))))
+                          (json-property "column"
+                            (json-array
+                              (loop repeat (1+ (fp-thread-func-counter th))
+                                    do (json-null))))
                           (json-property "length"
-                            (json-number sample-count))
-                          (json-property "time"
+                            (json-number (1+ (fp-thread-func-counter th))))))
+                      (json-property "funcTable"
+                        (json-object
+                          (json-property "isJS"
                             (json-array
-                              (loop for (nil time) in (fp-thread-samples th)
-                                    ;; XXX: use doubles
-                                    do (json-number (float (* time 1000) 1.0)))))
-                          (json-property "weight" (json-null))
-                          (json-property "weightType" (json-string "samples"))
-                          (json-property "stack"
+                              (loop repeat (1+ (fp-thread-func-counter th))
+                                    do (json-boolean nil))))
+                          (json-property "relevantForJS"
                             (json-array
-                              (loop for (node . nil) in (fp-thread-samples th)
-                                    do (json-number (fp-node-id node)))))
-                          (json-property "eventDelay"
+                              (loop repeat (1+ (fp-thread-func-counter th))
+                                    do (json-boolean nil))))
+                          (json-property "name"
                             (json-array
-                              (loop repeat sample-count do (json-null))))
-                          (json-property "threadCPUDelta"
+                              (dolist (func (fp-thread-funcs th))
+                                (json-number (register-string (fp-func-name func))))))
+                          (json-property "resource"
                             (json-array
-                              ;; XXX: use proper fp-sample object instead of list
-                              (loop for (nil nil run-time-delta) in (fp-thread-samples th)
-                                    ;; XXX: use doubles here.
-                                    do (if run-time-delta
-                                           (json-number (float (* run-time-delta 100) 1.0))
-                                           (json-null))))))))
-                    (json-property "stringArray"
-                      (json-array
-                        (mapc #'json-string (reverse strings))))))))))))
+                              (loop repeat (1+ (fp-thread-func-counter th))
+                                    do (json-number -1))))
+                          (json-property "fileName"
+                            (json-array
+                              (dolist (func (fp-thread-funcs th))
+                                (declare (ignore func))
+                                (json-null)
+                                #+nil
+                                (let ((path (fp-func-path func)))
+                                  (if path
+                                      (json-number (register-string path))
+                                      (json-null))))))
+                          (json-property "lineNumber"
+                            (json-array
+                              (loop repeat (1+ (fp-thread-func-counter th))
+                                    do (json-number 0))))
+                          (json-property "columnNumber"
+                            (json-array
+                              (loop repeat (1+ (fp-thread-func-counter th))
+                                    do (json-number 0))))
+                          (json-property "length"
+                            (json-number (1+ (fp-thread-func-counter th))))))
+                      (json-property "resourceTable"
+                        (json-object
+                          (json-property "lib" (json-array))
+                          (json-property "name" (json-array))
+                          (json-property "host" (json-array))
+                          (json-property "type" (json-array))
+                          (json-property "length" (json-number 0))))
+                      (json-property "stackTable"
+                        (json-object
+                          (json-property "frame"
+                            (json-array
+                              (dolist (node (fp-thread-nodes th))
+                                (json-number (fp-func-id (fp-node-func node))))))
+                          (json-property "prefix"
+                            (json-array
+                              (dolist (node (fp-thread-nodes th))
+                                (let ((parent (fp-node-parent node)))
+                                  (if parent
+                                      (json-number (fp-node-id parent))
+                                      (json-null))))))
+                          (json-property "length"
+                            (json-number (length (fp-thread-nodes th))))))
+                      (json-property "markers"
+                        (json-object
+                          (json-property "data" (json-array))
+                          (json-property "name" (json-array))
+                          (json-property "startTime" (json-array))
+                          (json-property "endTime" (json-array))
+                          (json-property "phase" (json-array))
+                          (json-property "category" (json-array))
+                          (json-property "length" (json-number 0))))
+                      (json-property "samples"
+                        (json-object
+                          (let ((sample-count (length (fp-thread-samples th))))
+                            (json-property "length"
+                              (json-number sample-count))
+                            (json-property "time"
+                              (json-array
+                                (loop for (nil time) in (fp-thread-samples th)
+                                      ;; XXX: use doubles
+                                      do (json-number (float (* time 1000) 1.0)))))
+                            (json-property "weight" (json-null))
+                            (json-property "weightType" (json-string "samples"))
+                            (json-property "stack"
+                              (json-array
+                                (loop for (node . nil) in (fp-thread-samples th)
+                                      do (json-number (fp-node-id node)))))
+                            (json-property "eventDelay"
+                              (json-array
+                                (loop repeat sample-count do (json-null))))
+                            (json-property "threadCPUDelta"
+                              (json-array
+                                ;; XXX: use proper fp-sample object instead of list
+                                (loop for (nil nil run-time-delta) in (fp-thread-samples th)
+                                      ;; XXX: use doubles here.
+                                      do (if run-time-delta
+                                             (json-number (float (* run-time-delta 100) 1.0))
+                                             (json-null))))))))))))))
+          (json-property "shared"
+            (json-object
+              (json-property "stringArray"
+                (json-array
+                  (mapc #'json-string (reverse strings)))))))))
     (values)))
 
 (defun export-to-firefox-profiler-json (path)
