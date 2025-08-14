@@ -791,7 +791,6 @@
               (json-property "threadCPUDelta" (json-string "ns"))))
           (json-property "symbolicationNotSupported" (json-boolean t))
           (json-property "sourceCodeIsNotOnSearchfox" (json-boolean t))
-          (json-property "doesNotUseFrameImplementation" (json-boolean t))
           (json-property "usesOnlyOneStackType" (json-boolean t))
           #+nil
           (json-property "extra"
@@ -836,7 +835,7 @@
                         (json-boolean (sb-thread:main-thread-p (fp-thread-thread th))))
                       (json-property "processName" (json-string argv0))
                       (json-property "tid" (json-number (incf tid))) ; XXX: dummy
-                      (json-property "pid" (json-number pid))
+                      (json-property "pid" (json-string (princ-to-string pid)))
                       (json-property "nativeSymbols"
                         (json-object
                           (json-property "libIndex" (json-array))
@@ -875,10 +874,6 @@
                             (json-array
                               (loop repeat (1+ (fp-thread-func-counter th))
                                     do (json-number 0))))
-                          (json-property "implementation"
-                            (json-array
-                              (loop repeat (1+ (fp-thread-func-counter th))
-                                    do (json-null))))
                           (json-property "line"
                             (json-array
                               (loop repeat (1+ (fp-thread-func-counter th))
