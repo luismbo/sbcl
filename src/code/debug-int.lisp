@@ -935,9 +935,10 @@
                (setq pc-offset (code-header-ref code (1+ real-lra-slot)))
                (setq code (code-header-ref code real-lra-slot))
                (aver code)))
-            ((not escaped)
-             (multiple-value-setq (pc-offset code)
-               (compute-lra-data-from-pc ra))
+            (t
+             (unless escaped
+               (multiple-value-setq (pc-offset code)
+                 (compute-lra-data-from-pc ra)))
              (unless code
                (setf code :foreign-function
                      pc-offset 0))))
