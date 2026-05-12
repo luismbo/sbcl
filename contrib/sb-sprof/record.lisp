@@ -24,7 +24,11 @@
   (trace-count     0                    :type sb-int:index)
   (unique-trace-count nil)
   (sampled-threads nil                  :type list)
+  ;; Per-sample timing data: list of (thread . timing-entries-vector) conses.
+  ;; Each timing-entries-vector element is a list (wall-ns cpu-ns trace-index).
+  (timing-data     nil                  :type list)
   ;; Metadata
+  (start-time      (get-internal-real-time)                              :read-only t)
   (mode            nil                  :type sampling-mode              :read-only t)
   (sample-interval (sb-int:missing-arg) :type (real (0))                 :read-only t))
 
@@ -33,6 +37,7 @@
 (define-alien-variable ("gencgc_alloc_profiler" enable-alloc-profiler) (signed 32))
 (define-alien-variable ("sb_sprof_trace_ct" trace-count) (signed 32))
 (define-alien-variable ("sb_sprof_trace_ct_max" trace-limit) (signed 32))
+(define-alien-variable ("sb_sprof_record_timing" record-timing) (signed 32))
 
 (defmethod print-object ((samples samples) stream)
   (let ((*print-array* nil))
@@ -61,6 +66,41 @@ EXPERIMENTAL: Interface subject to change."
             do (let ((trace (list vector start end)))
                  (funcall function thread trace))
             while (< end index)))))
+
+(defun trace-time (trace)
+  (fourth trace))
+
+(defun map-timed-samples (function samples)
+  "Call FUNCTION for each sample with per-sample timing information.
+
+The signature of FUNCTION must be compatible with
+  (thread wall-time-ms cpu-delta-ns trace)
+where THREAD is the SB-THREAD:THREAD instance, WALL-TIME-MS is the
+wallclock time in milliseconds since profiling start, CPU-DELTA-NS is
+the thread CPU time in nanoseconds since profiling start, and TRACE is
+an opaque trace object suitable for MAP-TRACE-PC-LOCS.
+
+Requires that profiling was done with :RECORD-TIMING T.
+If no timing data is available, this function does nothing.
+
+EXPERIMENTAL: Interface subject to change."
+  (let ((function (sb-kernel:%coerce-callable-to-fun function))
+        (timing-data (samples-timing-data samples)))
+    (dolist (entry timing-data)
+      (destructuring-bind (thread timing-entries index-to-trace) entry
+        (dotimes (i (length timing-entries))
+          (destructuring-bind (wall-ns cpu-ns trace-index) (aref timing-entries i)
+            (let ((locs-vector (gethash trace-index index-to-trace)))
+              (when locs-vector
+                ;; Create a trace object compatible with map-trace-pc-locs.
+                ;; map-trace-pc-locs destructures (samples start end) and
+                ;; iterates PC locs from (+ start +elements-per-trace-start+)
+                ;; through (- end 1). Using start=-2 makes it start at index 0.
+                (let ((trace (list locs-vector -2 (length locs-vector))))
+                  (funcall function thread
+                           (/ (float wall-ns 1.0d0) 1000000.0d0) ; ns -> ms
+                           cpu-ns
+                           trace))))))))))
 
 ;;; Call FUNCTION on each PC location in TRACE.
 ;;; The signature of FUNCTION must be compatible with (info pc-or-offset).
@@ -234,6 +274,11 @@ EXPERIMENTAL: Interface subject to change."
     ht))
 
 (defun extract-traces (sap serialno-to-code)
+  "Extract traces from the sprof data buffer.
+Returns two values:
+  1. A list of (locs-vector . multiplicity) pairs
+  2. A hash table mapping trace-index (element offset) to locs-vector,
+     for correlating timing entries with their traces."
   (macrolet ((absolute-pc (pc)
                ;; Foreign function or immovable code
                `(let ((sap (int-sap ,pc)))
@@ -266,18 +311,19 @@ EXPERIMENTAL: Interface subject to change."
                   (debug-info (sb-kernel:code-instructions code) code))))
     (do ((free-ptr (nth-value 1 (sprof-data-header sap)))
          (trace-ptr 2)
-         (result))
+         (result)
+         (index-to-trace (make-hash-table)))
         ((>= trace-ptr free-ptr)
          (aver (= trace-ptr free-ptr))
-         result)
+         (values result index-to-trace))
       (let* ((trace (sprof-data-trace sap trace-ptr))
              (len (trace-len trace))
              ;; byte offset into the trace at which the locs[] array begins
              (element-offset 16)
              (locs))
-        (dotimes (i len (push (cons (nreverse (coerce locs 'vector))
-                                    (trace-multiplicity trace))
-                              result))
+        (dotimes (i len (let ((locs-vec (nreverse (coerce locs 'vector))))
+                          (push (cons locs-vec (trace-multiplicity trace)) result)
+                          (setf (gethash trace-ptr index-to-trace) locs-vec)))
           (multiple-value-bind (info pc-or-offset)
               #-64-bit
               (let ((word0 (sap-ref-word trace element-offset))
@@ -295,21 +341,60 @@ EXPERIMENTAL: Interface subject to change."
           (incf element-offset element-size)))
         (incf trace-ptr (+ 2 len))))))
 
+;;; Extract timing entries from a timing buffer SAP.
+;;; The C struct timing_buffer layout is:
+;;;   uint32_t count;        ; offset 0
+;;;   uint32_t capacity;     ; offset 4
+;;;   uint64_t epoch_wall_ns ; offset 8
+;;;   uint64_t epoch_cpu_ns  ; offset 16
+;;;   timing_entry entries[] ; offset 24, each entry is 24 bytes:
+;;;     uint64_t wall_ns     ; +0
+;;;     uint64_t cpu_ns      ; +8
+;;;     uint32_t trace_index ; +16
+;;;     uint32_t _pad        ; +20
+(defun extract-timing (timing-sap)
+  "Extract timing data from a timing buffer SAP.
+Returns a vector of (wall-ns cpu-ns trace-index) lists, or NIL if no timing data."
+  (when (and timing-sap (/= (sap-int timing-sap) 0))
+    (let* ((count (sap-ref-32 timing-sap 0))
+           (entries (make-array count)))
+      (dotimes (i count entries)
+        (let ((base (+ 24 (* i 24)))) ; 24-byte header, 24-byte entries
+          (setf (aref entries i)
+                (list (sap-ref-64 timing-sap base)        ; wall_ns
+                      (sap-ref-64 timing-sap (+ base 8))  ; cpu_ns
+                      (sap-ref-32 timing-sap (+ base 16)) ; trace_index
+                      )))))))
+
 ;;; Call FUNCTION with each thread's sampled data, and deallocate the data.
+;;; FUNCTION receives (sap thread memusage timing-sap).
+;;; timing-sap may be a null SAP if no timing data was collected.
 (defun call-with-each-profile-buffer (function)
-  (with-alien ((acquire-data (function system-area-pointer unsigned) :extern "acquire_sprof_data"))
-    (flet ((process (sap thread)
-             (multiple-value-bind (buckets free-ptr capacity) (sprof-data-header sap)
-               (let ((buckets-used 0))
-                 (dotimes (bucket-index n-buckets)
-                   ;; bucket values are uint32_t
-                   (when (plusp (sap-ref-32 buckets (ash bucket-index 2))) (incf buckets-used)))
-                 (funcall function sap thread
-                          (list (* free-ptr element-size)
-                                (* capacity element-size)
-                                buckets-used)))
-               (sb-sys:deallocate-system-memory buckets (* n-buckets 4))
-               (sb-sys:deallocate-system-memory sap (* capacity element-size)))))
+  (with-alien ((acquire-data (function system-area-pointer unsigned) :extern "acquire_sprof_data")
+               (acquire-timing (function system-area-pointer unsigned) :extern "acquire_sprof_timing"))
+    (flet ((process (sap thread c-thread)
+             (let ((timing-sap (when (/= c-thread 0)
+                                 (alien-funcall acquire-timing c-thread))))
+               (multiple-value-bind (buckets free-ptr capacity) (sprof-data-header sap)
+                 (let ((buckets-used 0))
+                   (dotimes (bucket-index n-buckets)
+                     ;; bucket values are uint32_t
+                     (when (plusp (sap-ref-32 buckets (ash bucket-index 2))) (incf buckets-used)))
+                   (funcall function sap thread
+                            (list (* free-ptr element-size)
+                                  (* capacity element-size)
+                                  buckets-used)
+                            timing-sap))
+                 (sb-sys:deallocate-system-memory buckets (* n-buckets 4))
+                 (sb-sys:deallocate-system-memory sap (* capacity element-size))
+                 ;; Deallocate timing buffer if present
+                 (when (and timing-sap (/= (sap-int timing-sap) 0))
+                   (let* ((tcount (sap-ref-32 timing-sap 0))
+                          (tcapacity (sap-ref-32 timing-sap 4))
+                          (tsize (+ 24 ; sizeof(timing_buffer) header: count(4)+capacity(4)+epoch_wall(8)+epoch_cpu(8)
+                                    (* tcapacity 24)))) ; sizeof(timing_entry) = 24
+                     (declare (ignore tcount))
+                     (sb-sys:deallocate-system-memory timing-sap tsize)))))))
       (let ((all-threads sb-thread::*all-threads*)
             (processed-threads))
         ;; Scan exited threads. Careful not to lose elements if a thread receives a
@@ -323,7 +408,9 @@ EXPERIMENTAL: Interface subject to change."
               ;; Avoid double-free of the foreign memory, in case two threads try to
               ;; reset the profiler at the same time (which constitutes user error)
               (when (and sap (eq (cas (car data) sap nil) sap))
-                (process sap thread)
+                ;; Exited threads: pass 0 as c-thread since we can't acquire timing
+                ;; (it was detached when the thread exited or is already gone)
+                (process sap thread 0)
                 (push thread processed-threads)))))
         ;; Scan running threads
         (sb-thread::avltree-filter
@@ -332,11 +419,11 @@ EXPERIMENTAL: Interface subject to change."
              ;; Ensure that the thread can't exit (which ensures that it can't free the sprof_sem
              ;; that might be needed by the C routine, depending on things), and also ensure
              ;; mutual exclusivity with other callers of this.
-             (let ((sap (sb-thread:with-tls-lock (thread c-thread)
-                          (unless (zerop c-thread)
-                            (alien-funcall acquire-data c-thread)))))
-               (when (and sap (/= (sap-int sap) 0))
-                 (process sap thread))))
+             (sb-thread:with-tls-lock (thread c-thread)
+               (unless (zerop c-thread)
+                 (let ((sap (alien-funcall acquire-data c-thread)))
+                   (when (and sap (/= (sap-int sap) 0))
+                     (process sap thread c-thread))))))
            nil)
          all-threads)))))
 
@@ -346,14 +433,20 @@ EXPERIMENTAL: Interface subject to change."
         ;; traces are not de-deduplicated across threads,
         ;; so this number is only approximate.
         (n-unique-traces 0)
-        (aggregate-data))
+        (aggregate-data)
+        (timing-data))
     ;; Mask SIGPROF in this thread in case of pending signal
     ;; and funky scheduling by the OS.
     (let ((saved-sigprof-mask (sb-toggle-sigprof (int-sap 0) 1)))
       (call-with-each-profile-buffer
-       (lambda (sap thread memusage)
+       (lambda (sap thread memusage timing-sap)
          (push (cons thread memusage) threads)
-         (push (cons (extract-traces sap ht) thread) aggregate-data)))
+         (multiple-value-bind (traces index-to-trace) (extract-traces sap ht)
+           (push (cons traces thread) aggregate-data)
+           (let ((timing (extract-timing timing-sap)))
+             (when timing
+               ;; Store (thread timing-entries-vector index-to-trace-map)
+               (push (list thread timing index-to-trace) timing-data))))))
       (setf (extern-alien "sb_sprof_enabled" int) 0)
       (sb-toggle-sigprof (int-sap 0) saved-sigprof-mask))
     ;; Precompute the length of the new SAMPLES-VECTOR
@@ -380,7 +473,7 @@ EXPERIMENTAL: Interface subject to change."
                      (replace vector trace :start1 (+ index 2))
                      (setq index end)))))
       (aver (= index (length vector)))
-      (values vector n-unique-traces threads))))
+      (values vector n-unique-traces threads timing-data))))
 
 #+nil
 (defun dump-hash-buckets (sap-or-thread)
