@@ -78,7 +78,6 @@ struct extra_thread_data
     os_sem_t sprof_sem;
 #endif
     int sprof_lock;
-    void* sprof_timing; // struct timing_buffer* for per-sample timestamps
 #ifdef LISP_FEATURE_WIN32
     // these are different from the masks that interrupt_data holds
     sigset_t pending_signal_set;

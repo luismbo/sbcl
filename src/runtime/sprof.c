@@ -61,7 +61,7 @@
   // Disable sampling if buffer has grown to 1 million elements, which is 8MiB.
 #  define CAPACITY_MAX 1024*1024
 #endif
-#define INITIAL_FREE_POINTER 2
+#define INITIAL_FREE_POINTER 3
 
 // Timing buffer: stores per-sample wall clock and CPU timestamps.
 // This is a separate flat array, one entry per sample event,
@@ -116,7 +116,7 @@ static inline uint64_t sprof_cpu_time_ns(void) {
 #endif
 
 // Lisp and C both accesses this.
-// The structure is 2 elements long, each element being 8 bytes.
+// The structure is 3 elements long, each element being 8 bytes.
 struct sprof_data {
     // Element 0
     uint32_t *buckets; // power-of-2-sized bucket array
@@ -128,6 +128,13 @@ struct sprof_data {
     // elements are always 8 bytes regardless of machine word size.
     uint32_t free_pointer;
     uint32_t capacity;
+    // Element 2
+    // Pointer to timing buffer (struct timing_buffer*), or NULL.
+    // Stored here so it travels with sprof_data when a thread exits.
+    struct timing_buffer *timing;
+#ifndef LISP_FEATURE_64_BIT
+    uint32_t padding2;
+#endif
 };
 
 // Number of elements that are not part of the locs[] array.
@@ -520,9 +527,10 @@ static void* initialize_sprof_data(struct thread* thread)
     data->capacity = capacity;
     data->free_pointer = INITIAL_FREE_POINTER; // next available element
     data->buckets = buckets;
+    data->timing = NULL;
     thread->sprof_data = (lispobj)data;
     // Initialize timing buffer if timing is requested
-    if (sb_sprof_record_timing && !thread_extra_data(thread)->sprof_timing) {
+    if (sb_sprof_record_timing) {
 #ifdef LISP_FEATURE_WIN32
         // Ensure QPC frequency is initialized before calling sprof_wall_time_ns
         if (!sprof_qpc_freq) {
@@ -539,7 +547,7 @@ static void* initialize_sprof_data(struct thread* thread)
             tb->capacity = tcap;
             tb->epoch_wall_ns = sprof_wall_time_ns();
             tb->epoch_cpu_ns = sprof_cpu_time_ns();
-            thread_extra_data(thread)->sprof_timing = tb;
+            data->timing = tb;
         }
     }
     return data;
@@ -556,9 +564,9 @@ static struct sprof_data* enlarge_buffer(struct sprof_data* current,
     return current;
 }
 
-static void record_timing(struct thread* th, uint32_t trace_index)
+static void record_timing(struct sprof_data* data, uint32_t trace_index)
 {
-    struct timing_buffer *tb = thread_extra_data(th)->sprof_timing;
+    struct timing_buffer *tb = data->timing;
     if (!tb) return;
     if (tb->count >= tb->capacity) {
         uint32_t new_cap = tb->capacity * 2;
@@ -571,7 +579,7 @@ static void record_timing(struct thread* th, uint32_t trace_index)
         new_tb->capacity = new_cap;
         os_deallocate((void*)tb, old_size);
         tb = new_tb;
-        thread_extra_data(th)->sprof_timing = tb;
+        data->timing = tb;
     }
     struct timing_entry *e = &tb->entries[tb->count++];
     e->wall_ns = sprof_wall_time_ns() - tb->epoch_wall_ns;
@@ -673,7 +681,7 @@ collect_backtrace(struct thread* th, int contextp, void* context_or_fp)
     }
     ++*pcount;
     // Record per-sample timing if enabled
-    if (sb_sprof_record_timing) record_timing(th, trace_idx);
+    if (sb_sprof_record_timing) record_timing(data, trace_idx);
     return 1;
 }
 
@@ -749,7 +757,8 @@ void allocator_record_backtrace(void* frame_ptr, struct thread* thread)
 
 /// Ensuring mutual exclusivity with the SIGPROF handler,
 /// return the profiling data for 'thread', or 0 if none.
-/// Also detaches the timing buffer (if any) under the same lock.
+/// The timing buffer (if any) is embedded in sprof_data->timing,
+/// so it is returned along with the trace data.
 uword_t acquire_sprof_data(struct thread* thread)
 {
     int old = __sync_fetch_and_or(&SPROF_LOCK(thread), LOCKED_BY_OTHER);
@@ -775,35 +784,16 @@ uword_t acquire_sprof_data(struct thread* thread)
         // Traces were recorded with the sanitizer disabled, so we either need to
         // read the memory from lisp in SAFETY 0 which disables UNINITIALIZED-LOAD-TRAP,
         // or simply mark the memory as clean.
-        int freeptr = ((struct sprof_data*)retval)->free_pointer;
-        __msan_unpoison((void*)retval, freeptr * ELEMENT_SIZE);
+        struct sprof_data *sd = (struct sprof_data*)retval;
+        __msan_unpoison((void*)sd, sd->free_pointer * ELEMENT_SIZE);
+        if (sd->timing) {
+            size_t tused = sizeof(struct timing_buffer)
+                         + sd->timing->count * sizeof(struct timing_entry);
+            __msan_unpoison((void*)sd->timing, tused);
+        }
 #endif
     }
-    // Detach the timing buffer while no signal handler can be writing to it.
-    // (sprof_data is null so collect_backtrace won't proceed past initialization.)
-    // The detached pointer is stored back in sprof_timing for acquire_sprof_timing
-    // to pick up -- this is safe because sprof_timing won't be written by the
-    // signal handler anymore (the handler checks sprof_data first).
-    // Actually we just leave the pointer in place and let acquire_sprof_timing read it.
     __sync_fetch_and_and(&SPROF_LOCK(thread), 0);
-    // This this thread owns that thread's data. ('This' and 'that' could be the same)
+    // This thread now owns that thread's data. ('This' and 'that' could be the same)
     return retval;
-}
-
-/// After acquire_sprof_data() has been called for a thread (which cleared
-/// sprof_data and ensured no signal handler is in-flight), retrieve and
-/// detach the timing buffer. Safe to call without additional locking because
-/// the signal handler won't record timing entries when sprof_data is null.
-/// Returns 0 if no timing data was collected.
-uword_t acquire_sprof_timing(struct thread* thread)
-{
-    struct timing_buffer *tb = thread_extra_data(thread)->sprof_timing;
-    thread_extra_data(thread)->sprof_timing = 0;
-    if (tb) {
-#ifdef MEMORY_SANITIZER
-        size_t used = sizeof(struct timing_buffer) + tb->count * sizeof(struct timing_entry);
-        __msan_unpoison((void*)tb, used);
-#endif
-    }
-    return (uword_t)tb;
 }

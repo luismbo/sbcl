@@ -244,7 +244,8 @@ EXPERIMENTAL: Interface subject to change."
 (defun sprof-data-header (sap)
   (values (sap-ref-sap sap 0)   ; bucket pointer
           (sap-ref-32 sap 8)    ; free pointer
-          (sap-ref-32 sap 12))) ; capacity
+          (sap-ref-32 sap 12)   ; capacity
+          (sap-ref-sap sap 16))); timing buffer pointer (or null SAP)
 (defconstant n-buckets #x10000)
 (defconstant element-size 8)
 (defun sprof-data-trace (data trace-index) (sap+ data (* trace-index element-size)))
@@ -310,7 +311,7 @@ Returns two values:
                `(let ((code (sb-kernel:fun-code-header #'unavailable-frames)))
                   (debug-info (sb-kernel:code-instructions code) code))))
     (do ((free-ptr (nth-value 1 (sprof-data-header sap)))
-         (trace-ptr 2)
+         (trace-ptr 3)
          (result)
          (index-to-trace (make-hash-table)))
         ((>= trace-ptr free-ptr)
@@ -370,31 +371,26 @@ Returns a vector of (wall-ns cpu-ns trace-index) lists, or NIL if no timing data
 ;;; FUNCTION receives (sap thread memusage timing-sap).
 ;;; timing-sap may be a null SAP if no timing data was collected.
 (defun call-with-each-profile-buffer (function)
-  (with-alien ((acquire-data (function system-area-pointer unsigned) :extern "acquire_sprof_data")
-               (acquire-timing (function system-area-pointer unsigned) :extern "acquire_sprof_timing"))
-    (flet ((process (sap thread c-thread)
-             (let ((timing-sap (when (/= c-thread 0)
-                                 (alien-funcall acquire-timing c-thread))))
-               (multiple-value-bind (buckets free-ptr capacity) (sprof-data-header sap)
-                 (let ((buckets-used 0))
-                   (dotimes (bucket-index n-buckets)
-                     ;; bucket values are uint32_t
-                     (when (plusp (sap-ref-32 buckets (ash bucket-index 2))) (incf buckets-used)))
-                   (funcall function sap thread
-                            (list (* free-ptr element-size)
-                                  (* capacity element-size)
-                                  buckets-used)
-                            timing-sap))
-                 (sb-sys:deallocate-system-memory buckets (* n-buckets 4))
-                 (sb-sys:deallocate-system-memory sap (* capacity element-size))
-                 ;; Deallocate timing buffer if present
-                 (when (and timing-sap (/= (sap-int timing-sap) 0))
-                   (let* ((tcount (sap-ref-32 timing-sap 0))
-                          (tcapacity (sap-ref-32 timing-sap 4))
-                          (tsize (+ 24 ; sizeof(timing_buffer) header: count(4)+capacity(4)+epoch_wall(8)+epoch_cpu(8)
-                                    (* tcapacity 24)))) ; sizeof(timing_entry) = 24
-                     (declare (ignore tcount))
-                     (sb-sys:deallocate-system-memory timing-sap tsize)))))))
+  (with-alien ((acquire-data (function system-area-pointer unsigned) :extern "acquire_sprof_data"))
+    (flet ((process (sap thread)
+             (multiple-value-bind (buckets free-ptr capacity timing-sap) (sprof-data-header sap)
+               (let ((buckets-used 0))
+                 (dotimes (bucket-index n-buckets)
+                   ;; bucket values are uint32_t
+                   (when (plusp (sap-ref-32 buckets (ash bucket-index 2))) (incf buckets-used)))
+                 (funcall function sap thread
+                          (list (* free-ptr element-size)
+                                (* capacity element-size)
+                                buckets-used)
+                          timing-sap))
+               (sb-sys:deallocate-system-memory buckets (* n-buckets 4))
+               ;; Deallocate timing buffer if present (before main buffer)
+               (when (and timing-sap (/= (sap-int timing-sap) 0))
+                 (let* ((tcapacity (sap-ref-32 timing-sap 4))
+                        (tsize (+ 24 ; sizeof(timing_buffer) header: count(4)+capacity(4)+epoch_wall(8)+epoch_cpu(8)
+                                  (* tcapacity 24)))) ; sizeof(timing_entry) = 24
+                   (sb-sys:deallocate-system-memory timing-sap tsize)))
+               (sb-sys:deallocate-system-memory sap (* capacity element-size)))))
       (let ((all-threads sb-thread::*all-threads*)
             (processed-threads))
         ;; Scan exited threads. Careful not to lose elements if a thread receives a
@@ -408,9 +404,7 @@ Returns a vector of (wall-ns cpu-ns trace-index) lists, or NIL if no timing data
               ;; Avoid double-free of the foreign memory, in case two threads try to
               ;; reset the profiler at the same time (which constitutes user error)
               (when (and sap (eq (cas (car data) sap nil) sap))
-                ;; Exited threads: pass 0 as c-thread since we can't acquire timing
-                ;; (it was detached when the thread exited or is already gone)
-                (process sap thread 0)
+                (process sap thread)
                 (push thread processed-threads)))))
         ;; Scan running threads
         (sb-thread::avltree-filter
@@ -423,7 +417,7 @@ Returns a vector of (wall-ns cpu-ns trace-index) lists, or NIL if no timing data
                (unless (zerop c-thread)
                  (let ((sap (alien-funcall acquire-data c-thread)))
                    (when (and sap (/= (sap-int sap) 0))
-                     (process sap thread c-thread))))))
+                     (process sap thread))))))
            nil)
          all-threads)))))
 
@@ -484,7 +478,7 @@ Returns a vector of (wall-ns cpu-ns trace-index) lists, or NIL if no timing data
                       sap-or-thread))
              ((buckets free-ptr) (sprof-data-header sap))
              (buckets-used 0)
-             (trace-ptr 2)
+             (trace-ptr 3)
              (n-traces 0)
              (n-unique 0))
     (dotimes (bucket-index n-buckets)
