@@ -443,6 +443,7 @@ Returns a vector of (wall-ns cpu-ns trace-index) lists, or NIL if no timing data
          (push (cons thread memusage) threads)
          (multiple-value-bind (traces index-to-trace) (extract-traces sap ht)
            (push (cons traces thread) aggregate-data)
+           (format t "converting ~a ~a~%" thread timing-sap)
            (let ((timing (extract-timing timing-sap)))
              (when timing
                ;; Store (thread timing-entries-vector index-to-trace-map)

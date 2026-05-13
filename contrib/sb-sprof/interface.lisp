@@ -177,8 +177,12 @@ The following keyword args are recognized:
   (setf *samples* (make-samples mode sample-interval))
 
   (setf trace-limit max-samples trace-count 0)
-  ;; Enable per-sample timing collection if requested
-  (setf record-timing (if record-timing 1 0))
+  ;; Enable per-sample timing collection if requested.
+  ;; N.B. the keyword parameter RECORD-TIMING shadows the symbol-macro
+  ;; from DEFINE-ALIEN-VARIABLE, so use the explicit accessor here.
+  (setf (extern-alien "sb_sprof_record_timing" (signed 32))
+        (if record-timing 1 0))
+  (format t "set record-timing to ~a ~a" record-timing (extern-alien "sb_sprof_record_timing" (signed 32)))
   (enable-call-counting)
   #+sb-thread (setf sb-thread::*profiled-threads* threads)
   ;; Each existing threads' sprof-enable slot needs to reflect the desired set.
@@ -258,7 +262,7 @@ The following keyword args are recognized:
            #+sb-thread (sb-thread:join-thread timer))))
      (disable-call-counting)
      ;; Stop collecting timing data
-     (setf record-timing 0)
+     ;; (setf record-timing 0)
      ;; New threads should not mask SIGPROF by default
      #+sb-thread (setf sb-thread::*profiled-threads* :all)
      (let ((samples *samples*))

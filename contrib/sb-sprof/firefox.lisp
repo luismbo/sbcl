@@ -167,7 +167,7 @@
             (error "this doesn't work")
             (map-traces
              (lambda (thread trace)
-               (let ((wall-time-ms (* (incf sample-counter)
+               (let ((wall-time-ms (* (incf sample-counter) ; XXX: need a sample counter per thread
                                       (samples-sample-interval *samples*)
                                       1000.0)))
                  (process-sample thread wall-time-ms nil trace)))
