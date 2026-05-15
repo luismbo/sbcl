@@ -110,68 +110,56 @@
         (setf (fp-node-func (fp-thread-root-node fp-thread))
               (make-fp-func :id 0 :name "<root>" :kind :foreign))))
     (ensure-sample-data *samples*)
-    (flet ((process-sample (thread wall-time-ms cpu-ns trace)
-             ;; Firefox Profiler does not tolerate repeated timestamps.
-             (let ((repeated (eql (gethash thread thread->previous-time) wall-time-ms)))
-               (when repeated
-                 (incf discarded))
-               (unless repeated
-                 (setf (gethash thread thread->previous-time) wall-time-ms)
-                 (let ((fp (gethash thread threads)))
-                   (when fp
-                     (let ((node (fp-thread-root-node fp)))
-                       (map-trace-pc-locs
-                        (lambda (debug-info pc-offset)
-                          (declare (ignore pc-offset))
-                          (multiple-value-bind (match new)
-                              (find-or-make-fp-node node debug-info)
-                            (when new
-                              (setf (fp-node-id match) (incf (fp-thread-counter fp)))
-                              (push match (fp-thread-nodes fp))
-                              (setf (fp-node-func match)
-                                    (or (gethash (fp-node-name match) (fp-thread-name->func fp))
-                                        (let* ((kind (if (stringp (fp-node-debug-info match))
-                                                         :foreign
-                                                         :lisp))
-                                               (ffunc (make-fp-func :id (incf (fp-thread-func-counter fp))
-                                                                    :name (ecase kind
-                                                                            (:lisp
-                                                                             (string-downcase
-                                                                              (format nil "~a" (fp-node-name match))))
-                                                                            (:foreign
-                                                                             (maybe-skip-prefix "foreign function "
-                                                                                                (fp-node-name match))))
-                                                                    :kind kind
-                                                                    :node match)))
-                                          (setf (gethash (fp-node-name match) (fp-thread-name->func fp))
-                                                ffunc)
-                                          (push ffunc (fp-thread-funcs fp))
-                                          ffunc))))
-                            (setq node match)))
-                        trace)
-                       (let* ((previous-cpu (gethash thread thread->previous-cpu))
-                              (cpu-delta-ns (when (and cpu-ns previous-cpu)
-                                              (- cpu-ns previous-cpu))))
-                         (when cpu-ns
-                           (setf (gethash thread thread->previous-cpu) cpu-ns))
-                         (push (list node wall-time-ms cpu-delta-ns)
-                               (fp-thread-samples fp))))))))))
-      ;; Use timed samples if available, otherwise fall back to map-traces
-      (if (samples-timing-data *samples*)
-          (map-timed-samples
-           (lambda (thread wall-time-ms cpu-ns trace)
-             (process-sample thread wall-time-ms cpu-ns trace))
-           *samples*)
-          ;; Fallback: no per-sample timing, synthesize from trace order
-          (let ((sample-counter 0))
-            (error "this doesn't work")
-            (map-traces
-             (lambda (thread trace)
-               (let ((wall-time-ms (* (incf sample-counter) ; XXX: need a sample counter per thread
-                                      (samples-sample-interval *samples*)
-                                      1000.0)))
-                 (process-sample thread wall-time-ms nil trace)))
-             *samples*))))
+    (if (samples-timing-data *samples*)
+        (map-timed-samples
+         (lambda (thread wall-time-ms cpu-ns trace)
+           ;; Firefox Profiler does not tolerate repeated timestamps.
+           (let ((repeated (eql (gethash thread thread->previous-time) wall-time-ms)))
+             (when repeated
+               (incf discarded))
+             (unless repeated
+               (setf (gethash thread thread->previous-time) wall-time-ms)
+               (let ((fp (gethash thread threads)))
+                 (when fp
+                   (let ((node (fp-thread-root-node fp)))
+                     (map-trace-pc-locs
+                      (lambda (debug-info pc-offset)
+                        (declare (ignore pc-offset))
+                        (multiple-value-bind (match new)
+                            (find-or-make-fp-node node debug-info)
+                          (when new
+                            (setf (fp-node-id match) (incf (fp-thread-counter fp)))
+                            (push match (fp-thread-nodes fp))
+                            (setf (fp-node-func match)
+                                  (or (gethash (fp-node-name match) (fp-thread-name->func fp))
+                                      (let* ((kind (if (stringp (fp-node-debug-info match))
+                                                       :foreign
+                                                       :lisp))
+                                             (ffunc (make-fp-func :id (incf (fp-thread-func-counter fp))
+                                                                  :name (ecase kind
+                                                                          (:lisp
+                                                                           (string-downcase
+                                                                            (format nil "~a" (fp-node-name match))))
+                                                                          (:foreign
+                                                                           (maybe-skip-prefix "foreign function "
+                                                                                              (fp-node-name match))))
+                                                                  :kind kind
+                                                                  :node match)))
+                                        (setf (gethash (fp-node-name match) (fp-thread-name->func fp))
+                                              ffunc)
+                                        (push ffunc (fp-thread-funcs fp))
+                                        ffunc))))
+                          (setq node match)))
+                      trace)
+                     (let* ((previous-cpu (gethash thread thread->previous-cpu))
+                            (cpu-delta-ns (when (and cpu-ns previous-cpu)
+                                            (- cpu-ns previous-cpu))))
+                       (when cpu-ns
+                         (setf (gethash thread thread->previous-cpu) cpu-ns))
+                       (push (list node wall-time-ms cpu-delta-ns)
+                             (fp-thread-samples fp)))))))))
+         *samples*)
+        (warn "exporting to Firefox Profile format requires a :TIME+CPU profile"))
     (values (loop for fp being the hash-values of threads
                   do (setf (fp-thread-samples fp) (nreverse (fp-thread-samples fp)))
                      (setf (fp-thread-funcs fp)

@@ -1,0 +1,7 @@
+* TODO Merge MAP-SAMPLES with MAP-TIMED-SAMPLES
+* TODO Consider adding a new MODE or somehow defaulting to saving timed samples?
+* TODO Review timing data struct
+* TODO Consider using SB-ALIEN to access that timing data struct
+* TODO Review the sb_sprof_data struct
+* TODO Port to win32
+* TODO Port backtrace stuff to win32 (should be halfway there?)

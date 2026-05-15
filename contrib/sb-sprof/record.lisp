@@ -67,8 +67,11 @@ EXPERIMENTAL: Interface subject to change."
                  (funcall function thread trace))
             while (< end index)))))
 
-(defun trace-time (trace)
+(defun trace-wallclock-ns (trace)
   (fourth trace))
+
+(defun trace-cpu-ns (trace)
+  (fifth trace))
 
 (defun map-timed-samples (function samples)
   "Call FUNCTION for each sample with per-sample timing information.
