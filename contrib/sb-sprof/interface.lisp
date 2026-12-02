@@ -27,6 +27,7 @@ profiling, and :TIME for wallclock profiling.")
                                 max-depth
                                 show-progress
                                 (threads :all)
+                                (record-timing nil record-timing-p)
                                 (report nil report-p))
                           &body body)
   "Evaluate BODY with statistical profiling turned on. If LOOP is true,
@@ -74,6 +75,11 @@ The following keyword args are recognized:
     may be falling afoul of this. In this case using :MODE :TIME is
     likely to work better.
 
+- :RECORD-TIMING `<bool>`
+
+    If true, record when each sample was taken. Defaults to true in
+    :TIME mode, false otherwise. See START-PROFILING.
+
 - :LOOP `<bool>`
 
     If false (the default), evaluate BODY only once. If true
@@ -95,7 +101,9 @@ inappropriate set of sampled threads, or possibly a profiler bug.~:@>"))
               (progn
                 (start-profiling :mode ,mode :max-samples ,max-samples
                                  :sample-interval ,sample-interval
-                                 :threads ,threads)
+                                 :threads ,threads
+                                 ,@(when record-timing-p
+                                     `(:record-timing ,record-timing)))
                 ,(if loop
                      `(let (,values)
                         (loop ; Uh, shouldn't this be a trailing test, not a leading test?
@@ -126,7 +134,8 @@ inappropriate set of sampled threads, or possibly a profiler bug.~:@>"))
                         (sample-interval *sample-interval*)
                         alloc-interval
                         max-depth
-                        (threads :all))
+                        (threads :all)
+                        (record-timing nil record-timing-p))
   "Start profiling statistically in the current thread if not already profiling.
 The following keyword args are recognized:
 
@@ -144,6 +153,14 @@ The following keyword args are recognized:
 
     Maximum number of stack traces to collect. Default is
     *MAX-SAMPLES*.
+
+- :RECORD-TIMING `<bool>`
+
+    If true, record the wallclock time and the thread's CPU time at
+    which each sample is taken, and keep each thread's samples in
+    chronological order. See TRACE-WALL-TIME, TRACE-CPU-TIME and
+    EXPORT-TO-FIREFOX-PROFILER-JSON. Defaults to true in :TIME mode,
+    false otherwise.
 
 - :THREADS `<list>`
 
@@ -178,7 +195,11 @@ The following keyword args are recognized:
   ;; traces captured by both "on" periods, whereas with a RESET in between
   ;; it would not. But they behave identically, because this is a reset.
   (setf *samples* (make-samples mode sample-interval))
+  (unless record-timing-p
+    (setf record-timing (eq mode :time)))
+  (setf (samples-record-timing *samples*) (and record-timing t))
   (setf trace-limit max-samples trace-count 0)
+  (sb-sprof-set-record-timing (if record-timing 1 0))
   (enable-call-counting)
   #+sb-thread (setf sb-thread::*profiled-threads* threads)
   ;; Each existing threads' sprof-enable slot needs to reflect the desired set.
@@ -257,6 +278,8 @@ The following keyword args are recognized:
            #-sb-thread (unschedule-timer timer)
            #+sb-thread (sb-thread:join-thread timer))))
      (disable-call-counting)
+     ;; RECORD-TIMING is left alone so that any straggling samples are
+     ;; timed too. START-PROFILING always sets it.
      ;; New threads should not mask SIGPROF by default
      #+sb-thread (setf sb-thread::*profiled-threads* :all)
      (let ((samples *samples*))
@@ -270,5 +293,5 @@ The following keyword args are recognized:
   (stop-profiling)
   (setq *samples* nil)
   (setf trace-count 0)
-  (call-with-each-profile-buffer (lambda (x y z) (declare (ignore x y z))))
+  (call-with-each-profile-buffer (lambda (x y z w) (declare (ignore x y z w))))
   (values))
