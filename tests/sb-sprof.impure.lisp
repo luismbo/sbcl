@@ -65,6 +65,34 @@
   ;; It can be interrupted even inside pseudo-atomic now.
   (disassemble #'consalot :stream *error-output*))
 
+;;; A sample taken in foreign code includes the foreign functions that
+;;; called it: here those between Sleep() and the system call it makes.
+#+win32
+(with-test (:name (:sprof :foreign-callers))
+  (let ((*standard-output* (make-broadcast-stream)))
+    (sb-sprof:with-profiling (:mode :time :sample-interval 0.005 :reset t)
+      (alien-funcall (extern-alien "Sleep" (function void (unsigned 32))) 300)))
+  (sb-sprof::ensure-sample-data sb-sprof::*samples*)
+  (let ((most-foreign-frames 0)
+        (names '()))
+    (sb-sprof:map-traces
+     (lambda (thread trace)
+       (declare (ignore thread))
+       (let ((n 0))
+         (sb-sprof::map-trace-pc-locs
+          (lambda (info pc-or-offset)
+            (declare (ignore pc-or-offset))
+            (when (or (null info)
+                      (and (stringp info) (search "foreign function" info)))
+              (incf n)
+              (when info (pushnew info names :test #'string=))))
+          trace)
+         (setf most-foreign-frames (max most-foreign-frames n))))
+     sb-sprof::*samples*)
+    (format t "~&Foreign functions sampled: ~S~%" names)
+    (assert (>= most-foreign-frames 2))
+    (assert (find "Sleep" names :test #'search))))
+
 (load "../contrib/sb-sprof/test.lisp")
 
 (with-test (:name :sprof)

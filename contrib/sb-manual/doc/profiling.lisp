@@ -144,9 +144,8 @@
   On Windows, x86-64 and arm64 are supported, in `:TIME` mode, which
   is the default there, and in `:ALLOC` mode. Instead of being sent a
   signal, each profiled thread is briefly suspended while its stack is
-  walked. On x86-64 the walk includes every foreign frame; on arm64, a
-  sample taken in foreign code shows only the foreign function that was
-  running, followed by the Lisp frames that called into foreign code. Foreign functions are named after the
+  walked, foreign frames included. On arm64, though, a sample taken in an
+  alien callback leaves out the foreign frames that called the callback. Foreign functions are named after the
   symbols that DbgHelp can find for them, which may be just the
   functions that their modules export. Threads' CPU time, which the
   Firefox Profiler shows, advances in clock ticks of around 15ms.

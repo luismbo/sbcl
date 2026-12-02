@@ -351,6 +351,62 @@ static int NO_SANITIZE_MEMORY stabilize(struct trace* trace)
     return changedp;
 }
 
+#if defined LISP_FEATURE_ARM64 && defined LISP_FEATURE_WIN32
+extern bool win32_lisp_code_p(uword_t pc);
+
+/// Store into 'trace', from index 'len' on, the return addresses of the
+/// foreign frames that led to the PC of 'context', up to where Lisp called
+/// into foreign code. Return the new length.
+/// Lisp runs on a stack of its own, so this only walks foreign frames, with
+/// the unwind data that the Windows arm64 ABI requires. It stops at the
+/// first return address that has none: call_into_c(), through which Lisp
+/// calls foreign functions, is such a place. An assembly routine that
+/// calls into C is stored before stopping.
+/// No locks may be taken here since the thread could be suspended while
+/// holding them.
+static int NO_SANITIZE_MEMORY
+gather_foreign_callers(CONTEXT* context, struct trace* trace, int len, int limit)
+{
+    MEMORY_BASIC_INFORMATION region;
+    // The stack's committed pages run from below SP to its high end
+    if (!VirtualQuery((void*)context->Sp, &region, sizeof region)
+        || region.State != MEM_COMMIT)
+        return len;
+    uword_t stack_end = (uword_t)region.BaseAddress + region.RegionSize;
+    CONTEXT unwound = *context;
+    bool innermost = 1;
+    while (len < limit) {
+        uword_t pc = unwound.Pc, sp = unwound.Sp;
+        DWORD64 image_base;
+        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(pc, &image_base, NULL);
+        if (fn) {
+            PVOID handler_data;
+            DWORD64 establisher_frame;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, pc, fn, &unwound,
+                             &handler_data, &establisher_frame, NULL);
+        } else if (innermost) {
+            unwound.Pc = unwound.Lr; // a leaf function, which leaves SP alone
+        } else {
+            break;
+        }
+        // Only the innermost frame may have no stack frame of its own
+        if (unwound.Sp < sp || (!innermost && unwound.Sp == sp)
+            || unwound.Sp > stack_end)
+            break;
+        innermost = 0;
+        pc = unwound.Pc;
+        if (!pc) break;
+        bool lisp = win32_lisp_code_p(pc);
+        if (!lisp && !RtlLookupFunctionEntry(pc, &image_base, NULL))
+            break;
+        STORE_PC(*trace, len, pc);
+        ++len;
+        if (lisp) break;
+    }
+    return len;
+}
+#endif
+
 static int NO_SANITIZE_MEMORY
 gather_trace_from_context(struct thread* thread, os_context_t* context,
                           struct trace* trace, int limit)
@@ -475,7 +531,10 @@ gather_trace_from_context(struct thread* thread, os_context_t* context,
          STORE_PC(*trace, 0, pc);
 
 #ifdef LISP_FEATURE_ARM64
-         if (foreign_function_call_active_p(thread)) {
+#ifdef LISP_FEATURE_WIN32
+         len = gather_foreign_callers(context->win32_context, trace, len, limit);
+#endif
+         if (len < limit && foreign_function_call_active_p(thread)) {
              struct call_frame* frame = (void*)access_control_frame_pointer(thread);
              lispobj lr;
 
