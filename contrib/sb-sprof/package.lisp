@@ -8,7 +8,7 @@
   (:export
    ;; Recording
    #:start-sampling #:stop-sampling #:with-sampling
-   #:map-traces
+   #:map-traces #:trace-wall-time #:trace-cpu-time
    #:sample-pc
 
    ;; Call counting
