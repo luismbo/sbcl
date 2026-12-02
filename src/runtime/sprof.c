@@ -352,6 +352,70 @@ static int NO_SANITIZE_MEMORY stabilize(struct trace* trace)
     return changedp;
 }
 
+#if defined LISP_FEATURE_ARM64 && defined LISP_FEATURE_WIN32 && defined LISP_FEATURE_SB_THREAD
+extern bool win32_lisp_code_p(uword_t pc);
+
+/// Store into 'pcs' up to 'limit' return addresses of the foreign frames
+/// that led to the PC of 'context', up to where Lisp called into foreign
+/// code. Return how many. The part of the C stack from 'start' to 'end'
+/// has been copied to 'copy', and that's what is walked.
+/// Lisp runs on a stack of its own, so this only walks foreign frames, with
+/// the unwind data that the Windows arm64 ABI requires. It stops at the
+/// first return address that has none: call_into_c(), through which Lisp
+/// calls foreign functions, is such a place. An assembly routine that
+/// calls into C is stored before stopping.
+static int NO_SANITIZE_MEMORY
+gather_foreign_callers(CONTEXT* context, uword_t start, uword_t end,
+                       char* copy, uword_t* pcs, int limit)
+{
+    // Make the registers that point into the stack point into the copy
+    CONTEXT unwound = *context;
+    uword_t size = end - start, delta = (uword_t)copy - start;
+    if (unwound.Sp - start >= size) return 0;
+    unwound.Sp += delta;
+    for (int i = 0; i < 31; i++)
+        if (unwound.X[i] - start < size) unwound.X[i] += delta;
+    uword_t stack_end = end + delta;
+    bool innermost = 1;
+    int n = 0;
+    while (n < limit) {
+        uword_t pc = unwound.Pc, sp = unwound.Sp;
+        DWORD64 image_base;
+        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(pc, &image_base, NULL);
+        if (fn) {
+            PVOID handler_data;
+            DWORD64 establisher_frame;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, pc, fn, &unwound,
+                             &handler_data, &establisher_frame, NULL);
+        } else if (innermost) {
+            unwound.Pc = unwound.Lr; // a leaf function, which leaves SP alone
+        } else {
+            break;
+        }
+        // Only the innermost frame may have no stack frame of its own
+        if (unwound.Sp < sp || (!innermost && unwound.Sp == sp)
+            || unwound.Sp > stack_end)
+            break;
+        innermost = 0;
+        pc = unwound.Pc;
+        if (!pc) break;
+        bool lisp = win32_lisp_code_p(pc);
+        if (!lisp && !RtlLookupFunctionEntry(pc, &image_base, NULL))
+            break;
+        pcs[n++] = pc;
+        if (lisp) break;
+    }
+    return n;
+}
+#endif
+
+/// Whether 'pc' is in Lisp code, as far as gather_trace_from_context() is
+/// concerned.
+static inline bool lisp_pc_p(uword_t pc)
+{
+    return gc_managed_heap_space_p(pc) && component_ptr_from_pc((void*)pc);
+}
+
 static int NO_SANITIZE_MEMORY
 gather_trace_from_context(struct thread* thread, os_context_t* context,
                           struct trace* trace, int limit)
@@ -384,7 +448,7 @@ gather_trace_from_context(struct thread* thread, os_context_t* context,
         }
     }
 #else
-    if (gc_managed_heap_space_p(pc) && component_ptr_from_pc((void*)pc)) {
+    if (lisp_pc_p(pc)) {
         // If the PC was in lisp code, then the frame register is
         // probably correct, and so it's probably the case that
         // 'frame->saved_lra' is a tagged PC in the
@@ -476,7 +540,9 @@ gather_trace_from_context(struct thread* thread, os_context_t* context,
          STORE_PC(*trace, 0, pc);
 
 #ifdef LISP_FEATURE_ARM64
-         if (foreign_function_call_active_p(thread)) {
+         // On Windows, sb_sprof_sample_thread() inserts the foreign
+         // frames that led here once the thread is no longer suspended.
+         if (len < limit && foreign_function_call_active_p(thread)) {
              struct call_frame* frame = (void*)access_control_frame_pointer(thread);
              lispobj lr;
 
@@ -652,7 +718,8 @@ static void release_sample(void)
     __sync_fetch_and_sub(&sb_sprof_trace_ct, 1);
 }
 
-#if defined LISP_FEATURE_WIN32 && defined LISP_FEATURE_SB_THREAD && defined LISP_FEATURE_X86_64
+#if defined LISP_FEATURE_WIN32 && defined LISP_FEATURE_SB_THREAD \
+    && (defined LISP_FEATURE_X86_64 || defined LISP_FEATURE_ARM64)
 /* The profiler's timer thread copies the stack of each thread it samples
  * while the thread is suspended, and walks the copy once the thread has
  * resumed: RtlLookupFunctionEntry() may take a lock in ntdll, which the
@@ -879,9 +946,9 @@ void allocator_record_backtrace(void* frame_ptr, struct thread* thread)
 #if defined LISP_FEATURE_WIN32 && defined LISP_FEATURE_SB_THREAD \
     && (defined LISP_FEATURE_X86_64 || defined LISP_FEATURE_ARM64)
 /* Windows has no SIGPROF. Instead, the profiler's timer thread suspends
- * each profiled thread in turn, walks its stack, and resumes it. On x86-64
- * it copies the stack and walks the copy once the thread has resumed,
- * through foreign frames too: see win64_unwind(). */
+ * each profiled thread in turn, copies its registers and stack, and resumes
+ * it. Then it walks the copy, through foreign frames too: see win64_unwind()
+ * and gather_foreign_callers(). */
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x2
@@ -952,15 +1019,45 @@ int sb_sprof_sample_thread(struct thread* thread)
         if (copied)
             len = gather_trace_from_win64_context(&stack, &ctx, &trace, TRACE_BUFFER_LEN, 0);
 #else
+        // Lisp has a stack of its own, which is walked while the thread
+        // is suspended, since that takes no locks. The C stack is copied
+        // and walked later.
+        uword_t c_stack_start = 0, c_stack_end = 0, copy_size = 0;
+        bool foreign = 0;
         if (SuspendThread(handle) != (DWORD)-1) {
-            // This also waits until the thread is actually suspended.
             if (GetThreadContext(handle, &ctx)) {
-                // As from a SIGPROF handler on other arm64 platforms
                 os_context_t context = { .win32_context = &ctx };
                 len = gather_trace_from_context(thread, &context, &trace,
                                                 TRACE_BUFFER_LEN);
+                foreign = !lisp_pc_p(ctx.Pc);
+                // The committed pages of the C stack run from below SP
+                // to its high end.
+                MEMORY_BASIC_INFORMATION region;
+                if (foreign && VirtualQuery((void*)ctx.Sp, &region, sizeof region)
+                    && region.State == MEM_COMMIT) {
+                    c_stack_start = ctx.Sp & ~(uword_t)(N_WORD_BYTES-1);
+                    c_stack_end = (uword_t)region.BaseAddress + region.RegionSize;
+                    copy_size = c_stack_end - c_stack_start;
+                    if (!copy_stack(c_stack_start, copy_size))
+                        c_stack_end = 0;
+                }
             }
             ResumeThread(handle);
+        }
+        if (c_stack_end && len > 0) {
+            // Insert the foreign frames after the PC, ahead of the Lisp frames
+            uword_t callers[TRACE_BUFFER_LEN];
+            int n = gather_foreign_callers(&ctx, c_stack_start, c_stack_end, stack_copy,
+                                           callers, TRACE_BUFFER_LEN - 1);
+            int n_lisp = len - 1;
+            if (n_lisp > TRACE_BUFFER_LEN - 1 - n)
+                n_lisp = TRACE_BUFFER_LEN - 1 - n;
+            memmove(&trace.locs[1 + n], &trace.locs[1], n_lisp * sizeof (uword_t));
+            memcpy(&trace.locs[1], callers, n * sizeof (uword_t));
+            len = 1 + n + n_lisp;
+        } else if (copy_size) {
+            // Copy the foreign frames from the next sample on
+            ensure_stack_copy(copy_size + STACK_COPY_SLACK);
         }
 #endif
         // Storing the trace may allocate memory, which the suspended
