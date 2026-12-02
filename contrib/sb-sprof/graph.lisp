@@ -420,18 +420,22 @@
             (round (* (/ (call-count call) (node-count to))
                       (node-accrued-count to)))))))
 
+(defun ensure-sample-data (samples)
+  (when (zerop (length (samples-vector samples)))
+    (show-progress "~&Aggregating raw data")
+    (setf (values (samples-vector samples)
+                  (samples-unique-trace-count samples)
+                  (samples-sampled-threads samples)
+                  (samples-untimed-count samples))
+          (convert-raw-data))))
+
 ;;; Return a CALL-GRAPH structure for the current contents of
 ;;; *SAMPLES*.  The result contain a list of nodes sorted by self-time
 ;;; in the FLAT-NODES slot, and a dag in VERTICES, with call cycles
 ;;; reduced to CYCLE structures.
 (defun make-call-graph (samples max-depth)
   (stop-profiling)
-  (when (zerop (length (samples-vector samples)))
-    (show-progress "~&Aggregating raw data")
-    (setf (values (samples-vector samples)
-                  (samples-unique-trace-count samples)
-                  (samples-sampled-threads samples))
-          (convert-raw-data)))
+  (ensure-sample-data samples)
   (show-progress "~&Computing call graph")
   ;; I _think_ the reason for pinning all code is that the graph logic
   ;; compares absolute PC locations. Wonderfully commented, it is.

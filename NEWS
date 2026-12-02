@@ -10,6 +10,11 @@ changes in sbcl-2.6.12:
     to work more uniformly across platforms and with lower overhead.
   * enhancement: the TTY debugger interface has gained STEP-IN and STEP-OUT
     commands.
+  * enhancement: sb-sprof can record when each sample is taken, via the new
+    :TIMELINE argument to SB-SPROF:START-PROFILING and
+    SB-SPROF:WITH-PROFILING, which defaults to true in :TIME mode. The new
+    functions SB-SPROF:TRACE-WALL-TIME and SB-SPROF:TRACE-CPU-TIME return
+    the timing of traces passed by SB-SPROF:MAP-TRACES.
 
 changes in sbcl-2.6.11 relative to sbcl-2.6.10:
   * enhancement: make.sh fails early if <feature> in --with-<feature> and

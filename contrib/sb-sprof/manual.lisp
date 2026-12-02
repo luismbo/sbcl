@@ -123,6 +123,8 @@
   (sb-sprof:with-sampling macro)
   "__Functions__"
   (sb-sprof:map-traces function)
+  (sb-sprof:trace-wall-time function)
+  (sb-sprof:trace-cpu-time function)
   (sb-sprof:sample-pc function)
   (sb-sprof:report function)
   (sb-sprof:reset function)
