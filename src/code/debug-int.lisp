@@ -358,6 +358,21 @@
             "~S~:[~;, interrupted~]"
             (debug-fun-name (frame-debug-fun obj))
             (compiled-frame-escaped obj))))
+
+;;; A frame of foreign code, which may have been compiled without frame
+;;; pointers. It holds the registers needed to find its caller the way
+;;; Windows unwinds the stack. See win64_frame_caller().
+#+(and win32 x86-64)
+(defstruct (foreign-frame
+            (:include compiled-frame)
+            (:constructor make-foreign-frame
+                (pointer up debug-fun code-location number pc sp fp r15 flags))
+            (:copier nil))
+  (pc 0 :type word :read-only t)
+  (sp 0 :type word :read-only t)
+  (fp 0 :type word :read-only t)
+  (r15 0 :type word :read-only t)
+  (flags 0 :type word :read-only t))
 
 
 ;;;; breakpoints
@@ -723,6 +738,44 @@
     (when saved-fp
       (compute-calling-frame saved-fp saved-pc up-frame t))))
 
+#+(and win32 x86-64)
+(progn
+;;; WIN64_FRAME_AFTER_LISP in x86-64-win32-os.h
+(defconstant win64-frame-after-lisp 1)
+
+(defun make-win64-foreign-frame (up-frame pc sp fp r15 flags)
+  (let ((d-fun (make-bogus-debug-fun (foreign-function-backtrace-name (int-sap pc)))))
+    (make-foreign-frame (int-sap fp) up-frame d-fun
+                        (code-location-from-pc d-fun 0 nil)
+                        (if up-frame (1+ (frame-number up-frame)) 0)
+                        pc sp fp r15 flags)))
+
+;;; Return the frame that called the foreign FRAME, or NIL if it can't
+;;; be found.
+(defun win64-foreign-frame-down (frame)
+  (declare (type foreign-frame frame))
+  ;; Mirrors struct win64_frame
+  (let ((state (make-array 5 :element-type 'word)))
+    (declare (dynamic-extent state))
+    (setf (aref state 0) (foreign-frame-pc frame)
+          (aref state 1) (foreign-frame-sp frame)
+          (aref state 2) (foreign-frame-fp frame)
+          (aref state 3) (foreign-frame-r15 frame)
+          (aref state 4) (foreign-frame-flags frame))
+    (unless (zerop (with-pinned-objects (state)
+                     (sb-alien:alien-funcall
+                      (sb-alien:extern-alien
+                       "win64_frame_caller"
+                       (function sb-alien:int system-area-pointer system-area-pointer))
+                      (sb-thread::current-thread-sap) (vector-sap state))))
+      (let ((pc (aref state 0))
+            (fp (aref state 2)))
+        (if (code-header-from-pc pc)
+            (compute-calling-frame (int-sap fp) (int-sap pc) frame)
+            (make-win64-foreign-frame frame pc (aref state 1) fp
+                                      (aref state 3) (aref state 4)))))))
+) ; #+(and win32 x86-64) PROGN
+
 #+c-stack-is-control-stack
 (progn
 (defun walk-binding-stack (symbol function)
@@ -860,12 +913,15 @@
                     frame))
                   #+(or x86 x86-64)
                   (bogus-debug-fun
-                   (let ((fp (frame-pointer frame)))
-                     (when (control-stack-pointer-valid-p fp)
-                       (multiple-value-bind (ok ra ofp) (x86-call-context fp)
-                         (if ok
-                             (compute-calling-frame ofp ra frame)
-                             (find-saved-frame-down fp frame)))))))))
+                   (or #+(and win32 x86-64)
+                       (and (foreign-frame-p frame)
+                            (win64-foreign-frame-down frame))
+                       (let ((fp (frame-pointer frame)))
+                         (when (control-stack-pointer-valid-p fp)
+                           (multiple-value-bind (ok ra ofp) (x86-call-context fp)
+                             (if ok
+                                 (compute-calling-frame ofp ra frame)
+                                 (find-saved-frame-down fp frame))))))))))
         down)))
 
 (defun foreign-function-backtrace-name (sap)
@@ -925,6 +981,19 @@
                                          ;; debug-fun
                                          (unless assembly-routine-p
                                            escaped))))))
+        #+(and win32 x86-64)
+        (when (and (eq code :foreign-function) (not escaped))
+          ;; If UP-FRAME has a frame pointer, as Lisp frames and
+          ;; call_into_lisp() do, then RA was stored right below where
+          ;; it points, and the stack pointer is right past RA.
+          (return-from compute-calling-frame
+            (make-win64-foreign-frame
+             up-frame (sap-int ra)
+             (if up-frame (+ (sap-int (frame-pointer up-frame)) (* 2 n-word-bytes)) 0)
+             (sap-int caller) 0
+             (if (and up-frame (compiled-debug-fun-p (frame-debug-fun up-frame)))
+                 win64-frame-after-lisp
+                 0))))
         (make-compiled-frame caller up-frame d-fun
                              (code-location-from-pc d-fun pc-offset
                                                     escaped)

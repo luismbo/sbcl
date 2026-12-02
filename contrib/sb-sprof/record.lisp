@@ -164,19 +164,29 @@ EXPERIMENTAL: Interface subject to change."
     (apply #'format t format-string args)
     (finish-output)))
 
+#+unix
 (define-alien-routine "sb_toggle_sigprof" int (context system-area-pointer) (state int))
 
 ;;; If a thread wants sampling but had previously blocked SIGPROF,
 ;;; it will have to unblock the signal. We can use %INTERRUPT-THREAD
 ;;; to tell it to do that.
+;;; On Windows, where threads are sampled from the outside, there is no
+;;; signal to block and *SPROF-ENABLE* alone says which threads to sample.
 (macrolet ((enabled ()
              ;; %SYMBOL-VALUE-IN-THREAD can return NIL causing stop/stop to have no effect,
              ;; as seems perfectly reasonable for statistical sampling of a non-running thread.
              #+sb-thread '(sb-thread::%symbol-value-in-thread 'sb-thread::*sprof-enable* thread)
-             #-sb-thread 'sb-thread::*sprof-enable*))
+             #-sb-thread 'sb-thread::*sprof-enable*)
+           (set-enabled (value)
+             #+sb-thread `(sb-thread::%set-symbol-value-in-thread
+                           'sb-thread::*sprof-enable* thread ,value)
+             #-sb-thread `(setq sb-thread::*sprof-enable* ,value)))
 (defun start-sampling (&optional (thread sb-thread:*current-thread*))
   "Unblock SIGPROF in the specified thread"
   (when (eql (enabled) 0)
+    #-unix
+    (set-enabled 1)
+    #+unix
     (cond ((neq thread sb-thread:*current-thread*)
            (sb-thread::%interrupt-thread thread #'start-sampling))
           (t
@@ -190,9 +200,9 @@ EXPERIMENTAL: Interface subject to change."
 (defun stop-sampling (&optional (thread sb-thread:*current-thread*))
   "Block SIGPROF in the specified thread"
   (when (eql (enabled) 1)
-    #+sb-thread (sb-thread::%set-symbol-value-in-thread 'sb-thread::*sprof-enable* thread 0)
-    #-sb-thread (setq sb-thread::*sprof-enable* 0)
+    (set-enabled 0)
     ;; Blocking the signal is done lazily in threads other than the current one.
+    #+unix
     (when (eq thread sb-thread:*current-thread*)
       (sb-toggle-sigprof (sb-sys:int-sap 0) 1))) ; 1 = mask it
   nil))
@@ -448,7 +458,7 @@ Returns two values:
         (n-untimed 0))
     ;; Mask SIGPROF in this thread in case of pending signal
     ;; and funky scheduling by the OS.
-    (let ((saved-sigprof-mask (sb-toggle-sigprof (int-sap 0) 1)))
+    (let (#+unix (saved-sigprof-mask (sb-toggle-sigprof (int-sap 0) 1)))
       (call-with-each-profile-buffer
        (lambda (sap thread memusage timing-sap)
          (push (cons thread memusage) threads)
@@ -456,7 +466,7 @@ Returns two values:
            (push (list thread traces (extract-timing timing-sap) index-to-trace)
                  aggregate-data))))
       (setf (extern-alien "sb_sprof_enabled" int) 0)
-      (sb-toggle-sigprof (int-sap 0) saved-sigprof-mask))
+      #+unix (sb-toggle-sigprof (int-sap 0) saved-sigprof-mask))
     ;; Precompute the length of the new SAMPLES-VECTOR
     (let ((vector
            (make-array

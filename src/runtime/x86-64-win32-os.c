@@ -167,3 +167,159 @@ void
 os_flush_icache(os_vm_address_t address, os_vm_size_t length)
 {
 }
+
+/* Stack walking
+ *
+ * Windows code is routinely compiled without frame pointers, so foreign
+ * frames are walked with RtlVirtualUnwind(). Lisp frames always have frame
+ * pointers, and so does call_into_lisp(). These are the transitions that
+ * need care:
+ *
+ *  Lisp -> C: through the SEH trampoline (see set_up_win64_seh_thunk()),
+ *    which keeps the Lisp return address in R15 while C runs. R15 is
+ *    nonvolatile, so RtlVirtualUnwind() restores it as it walks out of C.
+ *
+ *  C -> Lisp: through call_into_lisp(), whose frame lies just past the
+ *    outermost Lisp frame. It saves the caller's R15 just below its frame
+ *    pointer.
+ *
+ *  C -> alien callback: the callback's wrapper (see
+ *    ALIEN-CALLBACK-ASSEMBLER-WRAPPER) calls callback_wrapper_trampoline()
+ *    after reserving stack space that we can only learn by finding the
+ *    ADD RSP, n that ends it.
+ *
+ * Nothing here may take locks or allocate: the profiler walks the stacks of
+ * suspended threads, which could be holding the locks. */
+
+extern char *win64_seh_trampoline;
+extern bool win32_lisp_code_p(uword_t pc);
+extern lispobj callback_wrapper_trampoline(lispobj, lispobj, lispobj);
+
+/// Whether the word at 'addr' lies in 'thread's stack.
+static inline bool stack_word_p(struct thread* thread, uword_t addr)
+{
+    return addr >= (uword_t)thread->control_stack_start
+        && addr + N_WORD_BYTES <= (uword_t)thread->control_stack_end
+        && (addr & (N_WORD_BYTES-1)) == 0;
+}
+
+/// Return how many bytes the alien callback wrapper whose call to
+/// callback_wrapper_trampoline() returns to 'pc' pops right before it
+/// returns, or -1 if 'pc' doesn't look like such a return address.
+static int callback_wrapper_frame_size(uword_t pc)
+{
+    unsigned char* p = (unsigned char*)pc;
+    if (!win32_lisp_code_p(pc) || p[0] != 0xC9) // LEAVE
+        return -1;
+    // Then the result is loaded, which takes few instructions
+    // unless a struct is copied.
+    for (int i = 1; i < 4096; i++) {
+        if (p[i] == 0x48 && p[i+1] == 0x83 && p[i+2] == 0xC4 && p[i+4] == 0xC3)
+            return p[i+3];                                 // ADD RSP, imm8; RET
+        if (p[i] == 0x48 && p[i+1] == 0x81 && p[i+2] == 0xC4 && p[i+7] == 0xC3)
+            return (int32_t)UNALIGNED_LOAD32(p+i+3);       // ADD RSP, imm32; RET
+    }
+    return -1;
+}
+
+/// If 'frame' is in the SEH trampoline, make it its Lisp caller's frame
+/// instead. Return false if that can't be done.
+static bool skip_seh_trampoline(struct thread* thread, struct win64_frame* frame)
+{
+    uword_t offset = frame->pc - (uword_t)win64_seh_trampoline;
+    if (!win64_seh_trampoline || offset >= 8)
+        return 1;
+    // At offset 0 (POP R15) and 6 (RET) the return address is on
+    // the stack rather than in R15.
+    if (offset == 0 || offset >= 6) {
+        if (!stack_word_p(thread, frame->sp)) return 0;
+        frame->pc = *(uword_t*)frame->sp;
+        frame->sp += N_WORD_BYTES;
+    } else {
+        frame->pc = frame->r15;
+    }
+    frame->flags = 0;
+    return 1;
+}
+
+/// Start walking the stack of a thread whose registers are in 'context'.
+void win64_frame_from_context(struct thread* thread, CONTEXT* context,
+                              struct win64_frame* frame)
+{
+    frame->pc = context->Rip;
+    frame->sp = context->Rsp;
+    frame->fp = context->Rbp;
+    frame->r15 = context->R15;
+    frame->flags = 0;
+    if (!skip_seh_trampoline(thread, frame))
+        frame->pc = 0;
+}
+
+/// Replace 'frame' with its caller's frame. Return false if there is
+/// none, or if it can't be found.
+int win64_frame_caller(struct thread* thread, struct win64_frame* frame)
+{
+    uword_t pc = frame->pc, sp = frame->sp;
+    bool lisp = win32_lisp_code_p(pc);
+
+    if (!pc || (pc >= (uword_t)thread->control_stack_start
+                && pc < (uword_t)thread->control_stack_end))
+        return 0;
+    if (frame->flags & WIN64_FRAME_AFTER_CALLBACK) {
+        int size = callback_wrapper_frame_size(pc);
+        uword_t* fp = (uword_t*)frame->fp;
+        uword_t* ra = (uword_t*)((char*)fp + N_WORD_BYTES + size);
+        if (size < 0 || (uword_t)fp < sp
+            || !stack_word_p(thread, (uword_t)fp)
+            || !stack_word_p(thread, (uword_t)ra))
+            return 0;
+        frame->pc = *ra;
+        frame->sp = (uword_t)(ra + 1);
+        frame->fp = *fp;
+        frame->flags = 0;
+    } else if (lisp || (frame->flags & WIN64_FRAME_AFTER_LISP)) {
+        // A Lisp frame, or the call_into_lisp() frame that called one
+        uword_t* fp = (uword_t*)frame->fp;
+        if ((uword_t)fp < sp
+            || !stack_word_p(thread, (uword_t)(fp - 1))
+            || !stack_word_p(thread, (uword_t)(fp + 1)))
+            return 0;
+        if (!lisp)
+            frame->r15 = fp[-1]; // saved by call_into_lisp()
+        frame->pc = fp[1];
+        frame->sp = (uword_t)(fp + 2);
+        frame->fp = fp[0];
+        frame->flags = lisp ? WIN64_FRAME_AFTER_LISP : 0;
+    } else {
+        DWORD64 image_base;
+        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(pc, &image_base, NULL);
+        if (fn) {
+            CONTEXT context;
+            PVOID handler_data;
+            DWORD64 establisher_frame;
+            memset(&context, 0, sizeof context);
+            context.Rip = pc;
+            context.Rsp = sp;
+            context.Rbp = frame->fp;
+            context.R15 = frame->r15;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, pc, fn, &context,
+                             &handler_data, &establisher_frame, NULL);
+            frame->pc = context.Rip;
+            frame->sp = context.Rsp;
+            frame->fp = context.Rbp;
+            frame->r15 = context.R15;
+            frame->flags = image_base + fn->BeginAddress == (uword_t)callback_wrapper_trampoline
+                ? WIN64_FRAME_AFTER_CALLBACK : 0;
+        } else {
+            // A leaf function, which leaves RSP alone
+            if (!stack_word_p(thread, sp)) return 0;
+            frame->pc = *(uword_t*)sp;
+            frame->sp = sp + N_WORD_BYTES;
+            frame->flags = 0;
+        }
+    }
+    // Each frame must be further up the stack than the last
+    if (frame->sp <= sp || frame->sp > (uword_t)thread->control_stack_end)
+        return 0;
+    return frame->pc && skip_seh_trampoline(thread, frame);
+}

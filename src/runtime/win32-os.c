@@ -62,6 +62,7 @@
 #include <string.h>
 #include "print.h"
 #include <shlobj.h>
+#include <dbghelp.h>
 
 /* missing definitions for modern mingws */
 #ifndef EH_UNWINDING
@@ -510,10 +511,14 @@ typedef struct _UNWIND_INFO {
 
 static struct win64_seh_data { RUNTIME_FUNCTION rt; } seh_data;
 
+/* Where the SEH-TRAMPOLINE code starts, for stack walkers. See sprof.c */
+char *win64_seh_trampoline;
+
 void set_up_win64_seh_thunk(lispobj* asm_routine)
 {
     // TODO: make asm routines findable in cold-init
     if (!asm_routine) return; // (though cold-init is ok w/o this exception handler)
+    win64_seh_trampoline = (char*)asm_routine;
     gc_assert(sizeof (UNWIND_INFO) <= 16);
 
     char* jmp_inst = (char*)(asm_routine + 1);
@@ -1195,6 +1200,16 @@ handle_exception(EXCEPTION_RECORD *exception_record,
  * that's neither Lisp code nor is it covered the SEH thunk, so we handle those
  * exceptions differently.
  */
+/* Whether 'pc' points into Lisp code, or at least into a space with
+ * Lisp code in it. */
+bool win32_lisp_code_p(uword_t pc)
+{
+    return (pc >= DYNAMIC_SPACE_START && pc < DYNAMIC_SPACE_START+dynamic_space_size) ||
+        (pc >= READ_ONLY_SPACE_START && pc < READ_ONLY_SPACE_END) ||
+        immobile_space_p(pc) ||
+        (pc >= STATIC_SPACE_START && pc < (uword_t)static_space_free_pointer);
+}
+
 LONG
 veh(EXCEPTION_POINTERS *ep)
 {
@@ -1211,11 +1226,7 @@ veh(EXCEPTION_POINTERS *ep)
     DWORD64 rip = ep->ContextRecord->Pc;
 #endif
     long int code = ep->ExceptionRecord->ExceptionCode;
-    BOOL from_lisp =
-        (rip >= DYNAMIC_SPACE_START && rip < DYNAMIC_SPACE_START+dynamic_space_size) ||
-        (rip >= READ_ONLY_SPACE_START && rip < READ_ONLY_SPACE_END) ||
-        immobile_space_p(rip) ||
-        (rip >= STATIC_SPACE_START && rip < (uword_t)static_space_free_pointer);
+    BOOL from_lisp = win32_lisp_code_p(rip);
 
     if (code == EXCEPTION_ACCESS_VIOLATION ||
         code == STATUS_HEAP_CORRUPTION ||
@@ -1974,6 +1985,89 @@ bool deferrables_blocked_p(sigset_t *sigset)
 {
     if (sigset) return *sigset != 0;
     return thread_extra_data(get_sb_vm_thread())->blocked_signal_set != 0;
+}
+
+#ifdef LISP_FEATURE_SB_THREAD
+void os_sem_init(os_sem_t *sem, unsigned int value)
+{
+    *sem = CreateSemaphore(NULL, value, LONG_MAX, NULL);
+    if (!*sem)
+        lose("os_sem_init(%p, %u): error %lu", sem, value, GetLastError());
+}
+
+void os_sem_wait(os_sem_t *sem)
+{
+    if (WaitForSingleObject(*sem, INFINITE) != WAIT_OBJECT_0)
+        lose("os_sem_wait(%p): error %lu", sem, GetLastError());
+}
+
+void os_sem_post(os_sem_t *sem)
+{
+    if (!ReleaseSemaphore(*sem, 1, NULL))
+        lose("os_sem_post(%p): error %lu", sem, GetLastError());
+}
+
+void os_sem_destroy(os_sem_t *sem)
+{
+    CloseHandle(*sem);
+}
+#endif
+
+/* DbgHelp functions are not thread-safe. */
+static SRWLOCK dbghelp_lock = SRWLOCK_INIT;
+static int dbghelp_state; // 0: not initialized, 1: ready, -1: failed
+static DWORD dbghelp_owner; // the thread holding dbghelp_lock
+
+/* Write the name of the function that contains 'address' into 'buffer' as
+ * "module!function", or as "module" if the function is unknown, and return
+ * 'buffer'. Return NULL if the module is unknown too. Function names come
+ * from whatever symbols DbgHelp finds: PDB files, COFF symbols or merely the
+ * module's exports, which may yield the name of a preceding function. */
+char *
+win32_foreign_symbol_name(uword_t address, char *buffer, int size)
+{
+    HANDLE process = GetCurrentProcess();
+    union {
+        SYMBOL_INFO info;
+        char bytes[sizeof (SYMBOL_INFO) + MAX_SYM_NAME];
+    } symbol;
+    IMAGEHLP_MODULE64 module;
+    char *result = NULL;
+
+    if (size <= 0) return NULL;
+    if (!TryAcquireSRWLockExclusive(&dbghelp_lock)) {
+        // Don't deadlock when backtracing from a fault in DbgHelp
+        if (dbghelp_owner == GetCurrentThreadId()) return NULL;
+        AcquireSRWLockExclusive(&dbghelp_lock);
+    }
+    dbghelp_owner = GetCurrentThreadId();
+    if (!dbghelp_state) {
+        SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_NO_PROMPTS
+                      | SYMOPT_FAIL_CRITICAL_ERRORS);
+        dbghelp_state = SymInitialize(process, NULL, TRUE) ? 1 : -1;
+    }
+    if (dbghelp_state > 0) {
+        memset(&module, 0, sizeof module);
+        module.SizeOfStruct = sizeof module;
+        BOOL found = SymGetModuleInfo64(process, address, &module);
+        // The module could have been loaded since DbgHelp last looked.
+        if (!found && SymRefreshModuleList(process))
+            found = SymGetModuleInfo64(process, address, &module);
+        if (found) {
+            DWORD64 displacement;
+            memset(&symbol.info, 0, sizeof symbol.info);
+            symbol.info.SizeOfStruct = sizeof symbol.info;
+            symbol.info.MaxNameLen = MAX_SYM_NAME;
+            if (SymFromAddr(process, address, &displacement, &symbol.info))
+                snprintf(buffer, size, "%s!%s", module.ModuleName, symbol.info.Name);
+            else
+                snprintf(buffer, size, "%s", module.ModuleName);
+            result = buffer;
+        }
+    }
+    dbghelp_owner = 0;
+    ReleaseSRWLockExclusive(&dbghelp_lock);
+    return result;
 }
 
 int sched_yield()

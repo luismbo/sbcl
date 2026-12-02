@@ -9,6 +9,13 @@ changes in sbcl-2.6.11 relative to sbcl-2.6.10:
   * enhancement: sb-sprof profiles can be exported with
     SB-SPROF:EXPORT-TO-FIREFOX-PROFILER-JSON for viewing in the Firefox
     Profiler (https://profiler.firefox.com/).
+  * enhancement: sb-sprof works on x86-64 and arm64 Windows, in :TIME mode,
+    which is the default there, and :ALLOC mode. On x86-64, samples include
+    every foreign frame.
+  * enhancement: on Windows, foreign functions in backtraces and profiles are
+    named after the symbols that DbgHelp finds for them. On x86-64,
+    backtraces also show the foreign frames between Lisp frames, as when C
+    code calls an alien callback.
 
 changes in sbcl-2.6.10 relative to sbcl-2.6.9:
   * minor incompatible change: testing for float equality using `=` is now a

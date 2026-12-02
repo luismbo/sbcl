@@ -131,6 +131,16 @@ Allocation profiling is only supported on SBCL builds that use the
 generational GC. Tracking of call stacks at a depth of more than
 two levels is only supported on x86 and x86-64.
 
+On Windows, x86-64 and arm64 are supported, in @code{:time} mode, which
+is the default there, and in @code{:alloc} mode. Instead of being sent a
+signal, each profiled thread is briefly suspended while its stack is
+walked. On x86-64 the walk includes every foreign frame; on arm64, a
+sample taken in foreign code shows only the foreign function that was
+running, followed by the Lisp frames that called into foreign code. Foreign functions are named after the
+symbols that DbgHelp can find for them, which may be just the
+functions that their modules export. Threads' CPU time, which the
+Firefox Profiler shows, advances in clock ticks of around 15ms.
+
 @strong{Firefox Profiler}
 
 Profiles recorded with @code{:record-timing} @code{t}, the default in @code{:time}
@@ -342,6 +352,9 @@ Take a sample every @code{<n>} seconds. Default is @code{*sample-interval*}.
 If @code{:cpu}, run the profiler in CPU profiling mode. If @code{:alloc}, run
 the profiler in allocation profiling mode. If @code{:time}, run the
 profiler in wallclock profiling mode.
+
+On Windows, @code{:cpu} is not supported, and @code{:time} is only supported on
+x86-64 and arm64 with threads.
 
 @item @code{:max-samples} @code{<max>}
 

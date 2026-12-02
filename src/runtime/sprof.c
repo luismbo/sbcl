@@ -101,9 +101,13 @@ static inline uint64_t sprof_wall_time_ns(void) {
     return (ticks / sprof_qpc_freq) * 1000000000ULL
         + (ticks % sprof_qpc_freq) * 1000000000ULL / sprof_qpc_freq;
 }
-static inline uint64_t sprof_cpu_time_ns(void) {
+// The sampler runs in a thread of its own on Windows, so read the
+// sampled thread's times through its handle. They advance in clock
+// ticks (usually 15.625ms), not continuously.
+static inline uint64_t sprof_cpu_time_ns(struct thread* thread) {
     FILETIME creation, exitt, kernel, user;
-    GetThreadTimes(GetCurrentThread(), &creation, &exitt, &kernel, &user);
+    if (!GetThreadTimes((HANDLE)thread->os_thread, &creation, &exitt, &kernel, &user))
+        return 0;
     uint64_t k = ((uint64_t)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime;
     uint64_t u = ((uint64_t)user.dwHighDateTime << 32) | user.dwLowDateTime;
     return (k + u) * 100; // FILETIME is in 100ns units
@@ -114,7 +118,9 @@ static inline uint64_t sprof_wall_time_ns(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
-static inline uint64_t sprof_cpu_time_ns(void) {
+// Called in the sampled thread itself, from its SIGPROF handler or
+// from the allocator.
+static inline uint64_t sprof_cpu_time_ns(__attribute__((unused)) struct thread* thread) {
     struct timespec ts;
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
@@ -570,7 +576,8 @@ static struct sprof_data* enlarge_buffer(struct sprof_data* current,
     return current;
 }
 
-static void record_timing(struct sprof_data* data, uint32_t trace_index)
+static void record_timing(struct thread* thread, struct sprof_data* data,
+                          uint32_t trace_index)
 {
     struct timing_buffer *tb = data->timing;
     if (!tb) {
@@ -598,7 +605,7 @@ static void record_timing(struct sprof_data* data, uint32_t trace_index)
     }
     struct timing_entry *e = &tb->entries[tb->count++];
     e->wall_ns = sprof_wall_time_ns() - sb_sprof_epoch_wall_ns;
-    e->cpu_ns = sprof_cpu_time_ns();
+    e->cpu_ns = sprof_cpu_time_ns(thread);
     e->trace_index = trace_index;
     e->_pad = 0;
 }
@@ -626,33 +633,87 @@ int sb_sprof_trace_ct_max;
 /* this could get false msan positives because Lisp don't mark stack words as clean
    so anything may appear as unwritten from C depending on whether any C code
    ever marked them. So it was basically down to luck whether this worked or not */
-static int NO_SANITIZE_MEMORY
-collect_backtrace(struct thread* th, int contextp, void* context_or_fp)
+/// Claim one of the sb_sprof_trace_ct_max samples. Return false if
+/// there are none left.
+static bool reserve_sample(void)
 {
     int oldcount = __sync_fetch_and_add(&sb_sprof_trace_ct, 1);
     if (oldcount >= sb_sprof_trace_ct_max) {
         __sync_fetch_and_sub(&sb_sprof_trace_ct, 1);
-        return -1; // sample limit exceeded
+        return 0;
     }
+    return 1;
+}
+
+#if defined LISP_FEATURE_WIN32 && defined LISP_FEATURE_X86_64
+/// Store up to 'limit' program counters from the stack of 'thread', whose
+/// registers are in 'context', into 'trace', skipping frames whose stack
+/// pointer is not above 'min_sp'. Return how many.
+/// This walks through foreign frames too: see win64_frame_caller().
+/// No locks may be taken here since the thread could be suspended while
+/// holding them.
+static int NO_SANITIZE_MEMORY
+gather_trace_from_win64_context(struct thread* thread, CONTEXT* context,
+                                struct trace* trace, int limit, uword_t min_sp)
+{
+    struct win64_frame frame;
+    int len = 0;
+    win64_frame_from_context(thread, context, &frame);
+    while (frame.pc && frame.sp <= min_sp)
+        if (!win64_frame_caller(thread, &frame)) return 0;
+    if (!frame.pc) return 0;
+    do {
+        // A PC can't have its high bit set. See STORE_REL_PC.
+        STORE_PC(*trace, len, (sword_t)frame.pc < 0 ? (uword_t)-1 : frame.pc);
+    } while (++len < limit && win64_frame_caller(thread, &frame));
+    return len;
+}
+#endif
+
+static int store_trace(struct thread* th, struct trace* trace, int len);
+
+static int NO_SANITIZE_MEMORY
+collect_backtrace(struct thread* th, int contextp, void* context_or_fp)
+{
+    if (!reserve_sample()) return -1; // sample limit exceeded
     struct trace trace;
     int len;
     if (contextp)
         len = gather_trace_from_context(th, context_or_fp, &trace, TRACE_BUFFER_LEN);
-    else
+    else {
+#if defined LISP_FEATURE_WIN32 && defined LISP_FEATURE_X86_64
+        // C code compiled for Windows doesn't chain frame pointers, so
+        // walk the stack as Windows does, from the frames of the runtime
+        // that called 'context_or_fp's frame.
+        CONTEXT context;
+        RtlCaptureContext(&context);
+        len = gather_trace_from_win64_context(th, &context, &trace, TRACE_BUFFER_LEN,
+                                              (uword_t)context_or_fp);
+#else
         len = gather_trace_from_frame(th, context_or_fp, &trace, TRACE_BUFFER_LEN);
+#endif
+    }
     if (len < 1) return len;
+    return store_trace(th, &trace, len);
+}
+
+/// Record the 'len' locations gathered into 'trace' in th's profiling data.
+/// Return 1 on success, 0 if the sample had to be dropped, and -2 if th's
+/// data were locked, in which case the caller does not own the lock.
+static int store_trace(struct thread* th, struct trace* trace, int len)
+{
     if (len > MAX_RECORDED_TRACE_LEN) {
         // change excessively long trace to "hot_end ... elision_marker ... cold_end"
         int midpoint = MAX_RECORDED_TRACE_LEN/2;
         int suffix = midpoint-1;
-        STORE_PC(trace, midpoint, (uword_t)-1);
-        memmove(&trace.locs[midpoint+1], &trace.locs[len-suffix], N_WORD_BYTES*suffix);
+        STORE_PC(*trace, midpoint, (uword_t)-1);
+        memmove(&trace->locs[midpoint+1], &trace->locs[len-suffix], N_WORD_BYTES*suffix);
         len = MAX_RECORDED_TRACE_LEN;
     }
     // Hash before trying to insert so that potentially the conversion of unstable
     // PCs to stable PCs can be skipped, if there is a hash match.
-    uword_t hash = compute_hash(trace.locs, len);
-    store_trace_header(&trace, hash, len);
+    uword_t hash = compute_hash(trace->locs, len);
+    store_trace_header(trace, hash, len);
 
     // Try to acquire the lock
     if (__sync_val_compare_and_swap(&SPROF_LOCK(th), 0, LOCKED_BY_SELF)!=0)
@@ -661,11 +722,11 @@ collect_backtrace(struct thread* th, int contextp, void* context_or_fp)
     struct sprof_data* data = (void*)th->sprof_data;
     if (!data) data = initialize_sprof_data(th);
     uint32_t* pcount;
-    if ((pcount = hash_get(data, &trace, hash)) == NULL) {
-        if (stabilize(&trace)) { // changed ?
-            hash = compute_hash(trace.locs, len); // revise the hash
-            store_trace_header(&trace, hash, len);
-            pcount = hash_get(data, &trace, hash);
+    if ((pcount = hash_get(data, trace, hash)) == NULL) {
+        if (stabilize(trace)) { // changed ?
+            hash = compute_hash(trace->locs, len); // revise the hash
+            store_trace_header(trace, hash, len);
+            pcount = hash_get(data, trace, hash);
         }
         if (!pcount) { // still not found, insert it
             uint32_t n_elements = TRACE_PREFIX_ELEMENTS + len;
@@ -682,14 +743,14 @@ collect_backtrace(struct thread* th, int contextp, void* context_or_fp)
                 data = enlarge_buffer(data, 2*capacity);
                 th->sprof_data = (lispobj)data;
             }
-            pcount = hash_insert(data, &trace, hash);
+            pcount = hash_insert(data, trace, hash);
         }
     }
     ++*pcount;
     if (sb_sprof_record_timing) {
         // pcount points to the multiplicity field of the trace
         char *trace_start = (char*)pcount - offsetof(struct trace, multiplicity);
-        record_timing(data, (trace_start - (char*)data) / ELEMENT_SIZE);
+        record_timing(th, data, (trace_start - (char*)data) / ELEMENT_SIZE);
     }
     return 1;
 }
@@ -705,9 +766,16 @@ static void diagnose_failure(struct thread* thread) {
         thread->sprof_enable = 0;
 #ifdef LISP_FEATURE_SB_THREAD
         char msg[100];
+#ifdef LISP_FEATURE_WIN32
+        // We're in the sampler's thread, not the sampled one
+        int msglen = sprintf(msg,
+                             "WARNING: thread %lu disabled sprof sampler to limit memory use\n",
+                             GetThreadId((HANDLE)thread->os_thread));
+#else
         int msglen = sprintf(msg,
                              "WARNING: pthread %p disabled sprof sampler to limit memory use\n",
                              (void*)pthread_self());
+#endif
         ignore_value(write(2, msg, msglen));
 #endif
     }
@@ -724,6 +792,7 @@ void record_backtrace_from_context(void *context, struct thread* thread) {
     if (!success) diagnose_failure(thread);
 }
 
+#ifndef LISP_FEATURE_WIN32
 /* The SIGPROF handler. This used to be deferrable via the can_handle_now_test()
  * check in interrupt.c, which would return false during GC, because Lisp binds
  * *INTERRUPTS-ENABLED* to NIL in the thread which performs the GC; and all other
@@ -754,6 +823,7 @@ void sigprof_handler(int sig, __attribute__((unused)) siginfo_t* info,
     }
     errno = _saved_errno;
 }
+#endif
 
 #if !(defined LISP_FEATURE_PPC || defined LISP_FEATURE_PPC64 || defined LISP_FEATURE_SPARC)
 void allocator_record_backtrace(void* frame_ptr, struct thread* thread)
@@ -761,6 +831,86 @@ void allocator_record_backtrace(void* frame_ptr, struct thread* thread)
     int success = collect_backtrace(thread, 0, frame_ptr) == 1;
     RELEASE_LOCK(thread);
     if (!success) diagnose_failure(thread);
+}
+#endif
+
+#if defined LISP_FEATURE_WIN32 && defined LISP_FEATURE_SB_THREAD \
+    && (defined LISP_FEATURE_X86_64 || defined LISP_FEATURE_ARM64)
+/* Windows has no SIGPROF. Instead, the profiler's timer thread suspends
+ * each profiled thread in turn, walks its stack, and resumes it. On x86-64
+ * the walk goes through foreign frames too: see win64_frame_caller(). */
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x2
+#endif
+
+/// Sleep for 'usec' microseconds. SLEEP can't be used between samples
+/// because its timers fire on clock ticks, usually 15.625ms apart.
+/// Only the profiler's timer thread, of which there is one at a time,
+/// may call this.
+void sb_sprof_sleep(uint32_t usec)
+{
+    static HANDLE timer;
+    static bool unavailable;
+    if (!timer && !unavailable) {
+        // Since Windows 10, version 1803
+        timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                       TIMER_ALL_ACCESS);
+        unavailable = !timer;
+    }
+    LARGE_INTEGER due;
+    due.QuadPart = -(LONGLONG)usec * 10; // relative, in 100ns units
+    if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE))
+        WaitForSingleObject(timer, INFINITE);
+    else
+        Sleep((usec + 999) / 1000);
+}
+
+/// Take a sample of 'thread' from another thread. The caller must ensure
+/// that 'thread' can't exit meanwhile by holding its TLS lock.
+/// Return 1 if a sample was recorded.
+int sb_sprof_sample_thread(struct thread* thread)
+{
+    // A thread can't walk its own stack while suspended. (The timer
+    // thread stops excluding itself as STOP-PROFILING stops it.)
+    if (!thread->sprof_enable || thread == get_sb_vm_thread()) return 0;
+    int result = 0;
+    // Like a SIGPROF handler on Unix, which cannot run while its thread
+    // is stopped for GC, don't sample during GC, and prevent GC from
+    // starting (or code from moving) until the sample is stored.
+    gc_state_lock();
+    if (!gc_cycle_active() && reserve_sample()) {
+        HANDLE handle = (HANDLE)thread->os_thread;
+        struct trace trace;
+        int len = 0;
+        if (SuspendThread(handle) != (DWORD)-1) {
+            CONTEXT ctx __attribute__((aligned(16)));
+            memset(&ctx, 0, sizeof ctx);
+            ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+            // This also waits until the thread is actually suspended.
+            if (GetThreadContext(handle, &ctx)) {
+#ifdef LISP_FEATURE_X86_64
+                len = gather_trace_from_win64_context(thread, &ctx, &trace,
+                                                      TRACE_BUFFER_LEN, 0);
+#else
+                // As from a SIGPROF handler on other arm64 platforms
+                os_context_t context = { .win32_context = &ctx };
+                len = gather_trace_from_context(thread, &context, &trace,
+                                                TRACE_BUFFER_LEN);
+#endif
+            }
+            ResumeThread(handle);
+        }
+        // Storing the trace may allocate memory, which the suspended
+        // thread could have been in the middle of.
+        if (len > 0) {
+            result = store_trace(thread, &trace, len);
+            if (result != -2) { RELEASE_LOCK(thread); }
+            if (result != 1) diagnose_failure(thread);
+        }
+    }
+    gc_state_unlock();
+    return result == 1;
 }
 #endif
 

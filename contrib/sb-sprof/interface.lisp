@@ -13,9 +13,10 @@
   "Default maximum number of stack traces collected.")
 (declaim (type sb-int:index *max-samples*))
 
-(defvar *sampling-mode* :cpu
+(defvar *sampling-mode* #-win32 :cpu #+win32 :time
   "Default sampling mode. :CPU for cpu profiling, :ALLOC for allocation
-profiling, and :TIME for wallclock profiling.")
+profiling, and :TIME for wallclock profiling. Defaults to :CPU, or to :TIME
+on Windows, which doesn't support :CPU.")
 (declaim (type sampling-mode *sampling-mode*))
 
 (defmacro with-profiling ((&key (sample-interval '*sample-interval*)
@@ -128,7 +129,6 @@ inappropriate set of sampled threads, or possibly a profiler bug.~:@>"))
 ;;; or SB-EXT:TIMER depending on whether thread support exists.
 (defglobal *timer* nil)
 
-#+unix
 (defun start-profiling (&key (max-samples *max-samples*)
                         (mode *sampling-mode*)
                         (sample-interval *sample-interval*)
@@ -148,6 +148,9 @@ The following keyword args are recognized:
     If :CPU, run the profiler in CPU profiling mode. If :ALLOC, run
     the profiler in allocation profiling mode. If :TIME, run the
     profiler in wallclock profiling mode.
+
+    On Windows, :CPU is not supported, and :TIME is only supported on
+    x86-64 and arm64 with threads.
 
 - :MAX-SAMPLES `<max>`
 
@@ -177,6 +180,9 @@ The following keyword args are recognized:
   ;; Starting the clock with an interval of zero or negative is meaningless.
   ;; If, by 0, you mean STOP-PROFILING then you should use STOP-PROFILING.
   (declare (type (real (0)) sample-interval))
+  #+win32
+  (when (or (eq mode :cpu) #-(and (or x86-64 arm64) sb-thread) (eq mode :time))
+    (error "~S profiling is not supported on this platform." mode))
   (when alloc-interval (warn "ALLOC-INTERVAL is ignored"))
   (when max-depth (warn "MAX-DEPTH is ignored"))
   #-generational
@@ -213,6 +219,7 @@ The following keyword args are recognized:
   ;; as a boolean flag. -1 means "install", 0 means "uninstall" which we don't do.
   ;; Statistical allocation profiling is not signal-based- instead, whenever a C call
   ;; occurs to handle thread-local allocation region overflow, a trace is recorded.
+  #+unix
   (unless (eq mode :alloc)
     (with-alien ((%sigaction (function void int signed) :extern "install_handler"))
       (alien-funcall %sigaction sb-unix:sigprof -1)))
@@ -221,6 +228,7 @@ The following keyword args are recognized:
   (ecase mode
     (:alloc
      (setq enable-alloc-profiler 1))
+    #+unix
     (:cpu
      (multiple-value-bind (secs usecs)
          (multiple-value-bind (secs rest) (truncate sample-interval)
@@ -242,23 +250,31 @@ The following keyword args are recognized:
           (setf *timer* (sb-thread::%make-thread "SPROF timer" nil (sb-thread:make-semaphore)))
           (lambda ()
             (loop (unless *timer* (return))
-                  (sleep sample-interval)
+                  #-win32 (sleep sample-interval)
+                  ;; SLEEP can't wait for less than a clock tick
+                  #+win32 (alien-funcall (extern-alien "sb_sprof_sleep"
+                                                       (function void (unsigned 32)))
+                                         (max 1 (round (* sample-interval 1000000))))
                   (map-threads
                    (lambda (thread)
                      (sb-thread:with-tls-lock (thread c-thread)
                        (unless (= c-thread 0)
+                         #+unix
                          (sb-unix:pthread-kill (sb-thread::thread-os-thread thread)
-                                               sb-unix:sigprof)))))))
+                                               sb-unix:sigprof)
+                         ;; There is no SIGPROF: suspend the thread and
+                         ;; sample it from here.
+                         #+win32
+                         (alien-funcall (extern-alien "sb_sprof_sample_thread"
+                                                      (function int unsigned))
+                                        c-thread)))))))
           nil))
-     #-sb-thread
+     #+(and unix (not sb-thread))
      (schedule-timer (setf *timer* (make-timer (lambda () (unix-kill 0 sb-unix:sigprof))
                                                :name "SPROF timer"))
                      sample-interval :repeat-interval sample-interval)))
   (setq *profiling* mode))
 
-;;; Though the profiler doesn't work for #+win32 this definition is kept here
-;;; because otherwise you also have to conditionalize out MAKE-CALL-GRAPH and RESET
-;;; and whatever calls those, and so on.
 (defun stop-profiling ()
   "Stop profiling if profiling."
   (let ((profiling *profiling*))

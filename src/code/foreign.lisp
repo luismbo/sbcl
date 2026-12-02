@@ -196,7 +196,13 @@ symbol designates a variable. May enter the symbol into the linkage-table."
       ;; for GC in the midst of _any_ libdl call.
       (unless (zerop (sb-vm:with-pseudo-atomic-foreign-calls
                          (alien-funcall dladdr addr (addr info))))
-        (slot info 'symbol)))))
+        (slot info 'symbol)))
+    ;; "module!function", or just "module" if the function is unknown
+    #+win32
+    (with-alien ((buffer (array char 1024))
+                 (name (function c-string unsigned (* char) int)
+                       :extern "win32_foreign_symbol_name"))
+      (alien-funcall name addr (addr (deref buffer 0)) 1024))))
 
 ;;; There 2 vars are not defglobal, as defglobal implies always-bound.
 (declaim (global *runtime-dlhandle* *shared-objects*))
