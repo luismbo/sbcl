@@ -8,9 +8,38 @@
 * DONE Consider using SB-ALIEN to access that timing data struct
 * DONE Review the sb_sprof_data struct
   Layout checked with _Static_assert; Lisp uses DEFINE-ALIEN-TYPE.
-* TODO Port to win32
-  See luismbo/2.0.2.sc, commit 287151d8c (win64_get_stack_trace), 5917af568
-  (SAP-FOREIGN-SYMBOL) and 27361e95a. Thread CPU time must be read from the
-  sampled thread's handle, not GetCurrentThread().
-* TODO Port backtrace stuff to win32 (should be halfway there?)
-  See luismbo/2.0.2.sc, commit 2ba3d8cb0 (win64: backtrace through C frames).
+* DONE Port to win32
+  x86-64 and arm64, :TIME (the default there) and :ALLOC; :CPU signals an
+  error. On arm64 the sampler wraps the suspended thread's CONTEXT in an
+  os_context_t and walks it with gather_trace_from_context(), as the
+  SIGPROF handler does on other arm64 platforms (tested in CI only).
+  sprof.c is now built on win32. The timer thread calls
+  sb_sprof_sample_thread(), which holds the GC state lock (no GC cycle may
+  be active), suspends the thread, walks its stack with
+  win64_frame_caller(), resumes it and only then stores the trace, since
+  storing allocates. It sleeps with a high resolution waitable timer
+  because SLEEP rounds up to 15.6ms ticks. :ALLOC walks with the same
+  unwinder since gcc's win64 frame pointers don't chain. CPU time comes
+  from the sampled thread's handle (tick granularity). Foreign names come
+  from DbgHelp via SAP-FOREIGN-SYMBOL. sprof_sem is a Windows semaphore.
+* DONE Port backtrace stuff to win32
+  FOREIGN-FRAME in debug-int.lisp keeps the registers that
+  win64_frame_caller() needs, as the old commit did, but the unwinding is
+  shared with the profiler in x86-64-win32-os.c and also handles the SEH
+  trampoline (R15), call_into_lisp() and alien callback wrappers. Fixed two
+  :FAILS-ON win64 debugger tests; added (:CALLBACK :BACKTRACE :FOREIGN-FRAMES).
+* DONE Walk foreign frames on arm64 win32
+  gather_foreign_callers() in sprof.c walks the C stack with
+  RtlVirtualUnwind() from the suspended thread's CONTEXT until a return
+  address without unwind data (call_into_c()) or in Lisp code (assembly
+  routines calling C), then the Lisp frames follow as before. Bounded by
+  VirtualQuery() of the committed stack region. Test:
+  (:SPROF :FOREIGN-CALLERS), which also runs on x86-64.
+* TODO Foreign frames under alien callbacks on arm64 win32
+  The Lisp frame chain skips from the callback straight to call_into_c()'s
+  frame, so the C frames between call_into_c() and call_into_lisp() are
+  missing from samples. Debugger backtraces on arm64 win32 show no foreign
+  frames at all (no FOREIGN-FRAME there).
+* TODO Consider :CPU on win32
+  Could sample only threads whose QueryThreadCycleTime() advanced since the
+  previous tick.
