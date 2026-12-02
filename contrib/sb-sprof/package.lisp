@@ -9,6 +9,7 @@
    ;; Recording
    #:start-sampling #:stop-sampling #:with-sampling
    #:map-traces #:trace-wall-time #:trace-cpu-time
+   #:export-to-firefox-profiler-json
    #:sample-pc
 
    ;; Call counting

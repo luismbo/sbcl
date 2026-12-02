@@ -118,6 +118,19 @@
   @GENERATIONAL-GC. Tracking of call stacks at a depth of more than
   two levels is only supported on x86 and x86-64.
 
+  __Firefox Profiler__
+
+  Profiles recorded with `:TIMELINE` `T`, the default in `:TIME`
+  mode, can be exported with SB-SPROF:EXPORT-TO-FIREFOX-PROFILER-JSON
+  and loaded into the [Firefox Profiler](https://profiler.firefox.com/),
+  which shows each thread's samples on a shared timeline along with
+  its CPU usage, call tree, flame graph and stack chart.
+
+      (sb-sprof:with-profiling (:mode :time)
+        (cpu-test 26))
+
+      (sb-sprof:export-to-firefox-profiler-json \"/tmp/profile.json\")
+
   __Macros__"
   (sb-sprof:with-profiling macro)
   (sb-sprof:with-sampling macro)
@@ -130,6 +143,7 @@
   (sb-sprof:reset function)
   (sb-sprof:start-profiling function)
   (sb-sprof:stop-profiling function)
+  (sb-sprof:export-to-firefox-profiler-json function)
   (sb-sprof:start-sampling function)
   (sb-sprof:stop-sampling function)
   (sb-sprof:profile-call-counts function)

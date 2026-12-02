@@ -133,6 +133,21 @@ Allocation profiling is only supported on SBCL builds that use the
 generational GC. Tracking of call stacks at a depth of more than
 two levels is only supported on x86 and x86-64.
 
+@strong{Firefox Profiler}
+
+Profiles recorded with @code{:timeline} @code{t}, the default in @code{:time}
+mode, can be exported with @code{sb-sprof:export-to-firefox-profiler-json}
+and loaded into the @uref{https://profiler.firefox.com/, Firefox Profiler},
+which shows each thread's samples on a shared timeline along with
+its CPU usage, call tree, flame graph and stack chart.
+
+@example
+(sb-sprof:with-profiling (:mode :time)
+  (cpu-test 26))
+
+(sb-sprof:export-to-firefox-profiler-json "/tmp/profile.json")
+@end example
+
 @strong{Macros}
 
 @anchor{Macro sb-sprof with-profiling}
@@ -342,8 +357,9 @@ Maximum number of stack traces to collect. Default is
 
 If true, record the wallclock time and the thread's CPU time at
 which each sample is taken, and keep each thread's samples in
-chronological order. See @code{trace-wall-time} and @code{trace-cpu-time}.
-Defaults to true in @code{:time} mode, false otherwise.
+chronological order. See @code{trace-wall-time}, @code{trace-cpu-time} and
+@code{export-to-firefox-profiler-json}. Defaults to true in @code{:time} mode,
+false otherwise.
 
 @item @code{:threads} @code{<list>}
 
@@ -363,6 +379,17 @@ may be falling afoul of this.
 @ffindex @sortas{stop-profiling sb-sprof} stop-profiling [sb-sprof]
 @deffn{Function} sb-sprof:stop-profiling
 Stop profiling if profiling.
+@end deffn
+@anchor{Function sb-sprof export-to-firefox-profiler-json}
+@ffindex @sortas{export-to-firefox-profiler-json sb-sprof} export-to-firefox-profiler-json [sb-sprof]
+@deffn{Function} sb-sprof:export-to-firefox-profiler-json destination
+Write the most recent profiling data in the Firefox Profiler's
+processed profile format to @code{destination}, a stream or a pathname
+designator. The result can be loaded at @url{https://profiler.firefox.com/}.
+
+Requires profiling with @code{:timeline} @code{t}, the default in @code{:time} mode.
+
+EXPERIMENTAL: Interface subject to change.
 @end deffn
 @anchor{Function sb-sprof start-sampling}
 @ffindex @sortas{start-sampling sb-sprof} start-sampling [sb-sprof]
