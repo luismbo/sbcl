@@ -1,0 +1,16 @@
+* DONE Merge MAP-SAMPLES with MAP-TIMED-SAMPLES
+  MAP-TIMED-SAMPLES is gone. MAP-TRACES visits timed traces in chronological
+  order; TRACE-WALL-TIME and TRACE-CPU-TIME read the timing off a trace.
+* DONE Consider adding a new MODE or somehow defaulting to saving timed samples?
+  :RECORD-TIMING defaults to T in :TIME mode only.
+* DONE Review timing data struct
+  Global wall clock epoch, absolute thread CPU time, allocated lazily.
+* DONE Consider using SB-ALIEN to access that timing data struct
+* DONE Review the sb_sprof_data struct
+  Layout checked with _Static_assert; Lisp uses DEFINE-ALIEN-TYPE.
+* TODO Port to win32
+  See luismbo/2.0.2.sc, commit 287151d8c (win64_get_stack_trace), 5917af568
+  (SAP-FOREIGN-SYMBOL) and 27361e95a. Thread CPU time must be read from the
+  sampled thread's handle, not GetCurrentThread().
+* TODO Port backtrace stuff to win32 (should be halfway there?)
+  See luismbo/2.0.2.sc, commit 2ba3d8cb0 (win64: backtrace through C frames).
