@@ -57,9 +57,10 @@
                     (sb-sprof:export-to-firefox-profiler-json s))))
         (assert (char= (char json 0) #\{))
         (assert (char= (char json (1- (length json))) #\})))))
-  ;; Other modes don't record timing unless asked to
+  ;; Other modes don't record timing unless asked to. Windows has no :CPU
+  ;; mode, but SPIN conses.
   (let ((*standard-output* (make-broadcast-stream)))
-    (sb-sprof:with-profiling (:mode :cpu :reset t)
+    (sb-sprof:with-profiling (:mode #-win32 :cpu #+win32 :alloc :reset t)
       (spin 0.1))
     (sb-sprof::ensure-sample-data sb-sprof::*samples*)
     (sb-sprof:map-traces (lambda (thread trace)
