@@ -7,6 +7,7 @@
                (:file "record")
                (:file "call-counting")
                (:file "graph")
+               (:file "firefox")
                (:file "report")
                (:file "interface")
                (:file "disassemble")))

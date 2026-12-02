@@ -158,8 +158,9 @@ The following keyword args are recognized:
 
     If true, record the wallclock time and the thread's CPU time at
     which each sample is taken, and keep each thread's samples in
-    chronological order. See TRACE-WALL-TIME and TRACE-CPU-TIME.
-    Defaults to true in :TIME mode, false otherwise.
+    chronological order. See TRACE-WALL-TIME, TRACE-CPU-TIME and
+    EXPORT-TO-FIREFOX-PROFILER-JSON. Defaults to true in :TIME mode,
+    false otherwise.
 
 - :THREADS `<list>`
 
