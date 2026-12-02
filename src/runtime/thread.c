@@ -519,7 +519,7 @@ unregister_thread(struct thread *th,
     arch_os_thread_cleanup(th);
 
     __attribute__((unused)) struct extra_thread_data *extra_data = thread_extra_data(th);
-#ifdef LISP_FEATURE_UNIX
+#ifdef LISP_FEATURE_SB_THREAD
     os_sem_destroy(&extra_data->sprof_sem);
 #endif
 #if HAVE_GC_STW_SIGNAL

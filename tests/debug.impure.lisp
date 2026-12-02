@@ -168,6 +168,18 @@
     (assert (search "returned 1" output))
     (assert (search "returned 120" output))))
 
+;;; The call after the THROW looks for the frame of the one that was
+;;; unwound, through all of the stack.
+(defun trace-throw (n)
+  (if (= n 1) (throw 'trace-throw nil) n))
+
+(with-test (:name (trace :encapsulate nil :after-non-local-exit))
+  (let ((output (with-traced-function (trace-throw :encapsulate nil)
+                  (dotimes (i 3)
+                    (catch 'trace-throw (trace-throw i))))))
+    (assert (search "returned 0" output))
+    (assert (search "returned 2" output))))
+
 (with-test (:name (trace :encapsulate nil :recursive :threads)
             :broken-on (:not :arm64))
   (with-traced-function (trace-fact :encapsulate nil)
@@ -2762,8 +2774,7 @@
                    '((5 5))))))
 
 (with-test (:name (:debugger :variables :copy :error)
-            :fails-on (and (or :win32
-                               :darwin) ;; doesn't always fail
+            :fails-on (and :darwin ;; doesn't always fail
                            :x86-64))
   (with-variables-test (:strict (3) :lax (1 2))
       (sb-int:named-lambda variables-test (x)
@@ -3966,8 +3977,7 @@
                 :error))))
 
 (with-test (:name (:debugger :variables :error :bounds)
-            :fails-on (and (:or :win32
-                                :darwin) ;; doesn't always fail
+            :fails-on (and :darwin ;; doesn't always fail
                            :x86-64))
   (with-variables-test (:strict (3) :lax (1 2))
       (sb-int:named-lambda variables-test (v i)

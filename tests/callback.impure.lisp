@@ -79,6 +79,30 @@
            (alien-callable-function 'double*-cmp)))
   (assert (equalp vector sorted)))
 
+;;; Backtraces from a callback go through the foreign frames that called it
+;;; back to the Lisp code that called those.
+(defvar *callback-backtrace*)
+(define-alien-callable backtrace-cmp int ((arg1 (* double)) (arg2 (* double)))
+  arg1 arg2
+  (setf *callback-backtrace* (mapcar #'car (sb-debug:list-backtrace)))
+  0)
+
+(defun sort-for-backtrace ()
+  (let ((vector (make-array 2 :element-type 'double-float :initial-element 0d0)))
+    (sb-sys:with-pinned-objects (vector)
+      (qsort (sb-sys:vector-sap vector) 2 (alien-size double :bytes)
+             (alien-callable-function 'backtrace-cmp)))))
+
+(with-test (:name (:callback :backtrace :foreign-frames)
+            :skipped-on (not (and :win32 :x86-64)))
+  (sort-for-backtrace)
+  (let ((frames (member-if (lambda (frame)
+                             (and (stringp frame) (search "!qsort" frame)))
+                           *callback-backtrace*)))
+    (assert frames)
+    (assert (member 'sort-for-backtrace frames))
+    (assert (member 'sb-impl::toplevel-init frames))))
+
 ;;; returning floats
 
 (define-alien-callable redefined-fun int ()
