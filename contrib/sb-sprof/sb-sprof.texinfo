@@ -131,11 +131,26 @@ Allocation profiling is only supported on SBCL builds that use the
 generational GC. Tracking of call stacks at a depth of more than
 two levels is only supported on x86 and x86-64.
 
+@strong{Firefox Profiler}
+
+Profiles recorded with @code{:record-timing} @code{t}, the default in @code{:time}
+mode, can be exported with @code{sb-sprof:export-to-firefox-profiler-json}
+and loaded into the @uref{https://profiler.firefox.com/, Firefox Profiler},
+which shows each thread's samples on a shared timeline along with
+its CPU usage, call tree, flame graph and stack chart.
+
+@example
+(sb-sprof:with-profiling (:mode :time)
+  (cpu-test 26))
+
+(sb-sprof:export-to-firefox-profiler-json "/tmp/profile.json")
+@end example
+
 @strong{Macros}
 
 @anchor{Macro sb-sprof with-profiling}
 @ffindex @sortas{with-profiling sb-sprof} with-profiling [sb-sprof]
-@deffn{Macro} sb-sprof:with-profiling (&key (sample-interval 'sb-sprof:*sample-interval*) alloc-interval (max-samples 'sb-sprof:*max-samples*) reset (mode 'sb-sprof:*sampling-mode*) loop max-depth show-progress (threads :all) report) &body body
+@deffn{Macro} sb-sprof:with-profiling (&key (sample-interval 'sb-sprof:*sample-interval*) alloc-interval (max-samples 'sb-sprof:*max-samples*) reset (mode 'sb-sprof:*sampling-mode*) loop max-depth show-progress (threads :all) record-timing report) &body body
 Evaluate @code{body} with statistical profiling turned on. If @code{loop} is true,
 loop around the @code{body} until a sufficient number of samples has been collected.
 Returns the values from the last evaluation of @code{body}.
@@ -182,6 +197,11 @@ are obviously missing several samples from certain threads, you
 may be falling afoul of this. In this case using @code{:mode} @code{:time} is
 likely to work better.
 
+@item @code{:record-timing} @code{<bool>}
+
+If true, record when each sample was taken. Defaults to true in
+@code{:time} mode, false otherwise. See @code{start-profiling}.
+
 @item @code{:loop} @code{<bool>}
 
 If false (the default), evaluate @code{body} only once. If true
@@ -204,7 +224,35 @@ The signature of @code{function} must be compatible with (thread trace).
 
 @code{function} is called once for each trace where @code{thread} is the
 @code{sb-thread:thread} instance that was sampled to produce @code{trace}, and @code{trace}
-is an opaque object to be passed to @code{map-trace-pc-locs}.
+is an opaque object to be passed to @code{map-trace-pc-locs}, @code{trace-wall-time}
+and @code{trace-cpu-time}.
+
+Traces of a given thread are visited in the order in which they were
+sampled if profiling was done with @code{:record-timing} @code{t}.
+
+EXPERIMENTAL: Interface subject to change.
+@end deffn
+@anchor{Function sb-sprof trace-wall-time}
+@ffindex @sortas{trace-wall-time sb-sprof} trace-wall-time [sb-sprof]
+@deffn{Function} sb-sprof:trace-wall-time trace
+Return the wallclock time, in nanoseconds since profiling started, at
+which @code{trace} was sampled, or @code{nil} if no timing was recorded for it.
+@code{trace} is an object as received by the function passed to @code{map-traces}.
+
+Timing is recorded only when profiling with @code{:record-timing} @code{t}.
+
+EXPERIMENTAL: Interface subject to change.
+@end deffn
+@anchor{Function sb-sprof trace-cpu-time}
+@ffindex @sortas{trace-cpu-time sb-sprof} trace-cpu-time [sb-sprof]
+@deffn{Function} sb-sprof:trace-cpu-time trace
+Return the CPU time, in nanoseconds, consumed by the sampled thread
+at the moment @code{trace} was sampled, or @code{nil} if no timing was recorded for
+it. Only differences between values for the same thread are
+meaningful. @code{trace} is an object as received by the function passed to
+@code{map-traces}.
+
+Timing is recorded only when profiling with @code{:record-timing} @code{t}.
 
 EXPERIMENTAL: Interface subject to change.
 @end deffn
@@ -280,7 +328,7 @@ Reset the profiler.
 @end deffn
 @anchor{Function sb-sprof start-profiling}
 @ffindex @sortas{start-profiling sb-sprof} start-profiling [sb-sprof]
-@deffn{Function} sb-sprof:start-profiling &key (max-samples sb-sprof:*max-samples*) (mode sb-sprof:*sampling-mode*) (sample-interval sb-sprof:*sample-interval*) alloc-interval max-depth (threads :all)
+@deffn{Function} sb-sprof:start-profiling &key (max-samples sb-sprof:*max-samples*) (mode sb-sprof:*sampling-mode*) (sample-interval sb-sprof:*sample-interval*) alloc-interval max-depth (threads :all) record-timing
 Start profiling statistically in the current thread if not already profiling.
 The following keyword args are recognized:
 
@@ -300,6 +348,14 @@ profiler in wallclock profiling mode.
 Maximum number of stack traces to collect. Default is
 @code{*max-samples*}.
 
+@item @code{:record-timing} @code{<bool>}
+
+If true, record the wallclock time and the thread's CPU time at
+which each sample is taken, and keep each thread's samples in
+chronological order. See @code{trace-wall-time}, @code{trace-cpu-time} and
+@code{export-to-firefox-profiler-json}. Defaults to true in @code{:time} mode,
+false otherwise.
+
 @item @code{:threads} @code{<list>}
 
 List threads to profile, or @code{:all} to indicate that all threads
@@ -318,6 +374,17 @@ may be falling afoul of this.
 @ffindex @sortas{stop-profiling sb-sprof} stop-profiling [sb-sprof]
 @deffn{Function} sb-sprof:stop-profiling
 Stop profiling if profiling.
+@end deffn
+@anchor{Function sb-sprof export-to-firefox-profiler-json}
+@ffindex @sortas{export-to-firefox-profiler-json sb-sprof} export-to-firefox-profiler-json [sb-sprof]
+@deffn{Function} sb-sprof:export-to-firefox-profiler-json destination
+Write the most recent profiling data in the Firefox Profiler's
+processed profile format to @code{destination}, a stream or a pathname
+designator. The result can be loaded at @url{https://profiler.firefox.com/}.
+
+Requires profiling with @code{:record-timing} @code{t}, the default in @code{:time} mode.
+
+EXPERIMENTAL: Interface subject to change.
 @end deffn
 @anchor{Function sb-sprof profile-call-counts}
 @ffindex @sortas{profile-call-counts sb-sprof} profile-call-counts [sb-sprof]

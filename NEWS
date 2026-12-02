@@ -1,5 +1,15 @@
 ;;;; -*- coding: utf-8; fill-column: 78 -*-
 
+changes in sbcl-2.6.11 relative to sbcl-2.6.10:
+  * enhancement: sb-sprof can record when each sample is taken, via the new
+    :RECORD-TIMING argument to SB-SPROF:START-PROFILING and
+    SB-SPROF:WITH-PROFILING, which defaults to true in :TIME mode. The new
+    functions SB-SPROF:TRACE-WALL-TIME and SB-SPROF:TRACE-CPU-TIME return
+    the timing of traces passed by SB-SPROF:MAP-TRACES.
+  * enhancement: sb-sprof profiles can be exported with
+    SB-SPROF:EXPORT-TO-FIREFOX-PROFILER-JSON for viewing in the Firefox
+    Profiler (https://profiler.firefox.com/).
+
 changes in sbcl-2.6.10 relative to sbcl-2.6.9:
   * minor incompatible change: testing for float equality using `=` is now a
     quiet operation, not signalling when given NaNs as input.
