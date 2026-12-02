@@ -10,6 +10,63 @@
 (defvar *compiler-output* "./foo.fasl")
 (defvar *sprof-loop-test-max-samples* 50)
 
+(defun spin (seconds)
+  (let ((end (+ (get-internal-real-time)
+                (* seconds internal-time-units-per-second)))
+        (x 0))
+    (loop while (< (get-internal-real-time) end)
+          do (setq x (sxhash (list x))))
+    x))
+
+;;; :TIME mode records timing by default. Samples of each thread must
+;;; be in chronological order and fall within the profiling run. The
+;;; worker thread exits before the data is converted.
+(defun test-timing ()
+  (let ((*standard-output* (make-broadcast-stream))
+        (start (get-internal-real-time)))
+    (sb-sprof:with-profiling (:mode :time :sample-interval 0.005 :reset t)
+      #+sb-thread (sb-thread:join-thread (sb-thread:make-thread #'spin :arguments 0.2
+                                                                       :name "spinner"))
+      (spin 0.2))
+    (let ((elapsed-ns (* (- (get-internal-real-time) start)
+                         (/ 1000000000 internal-time-units-per-second)))
+          (last-times (make-hash-table))
+          (n 0))
+      (sb-sprof::ensure-sample-data sb-sprof::*samples*)
+      (sb-sprof:map-traces
+       (lambda (thread trace)
+         (let ((wall (sb-sprof:trace-wall-time trace))
+               (cpu (sb-sprof:trace-cpu-time trace)))
+           (assert (and wall cpu))
+           ;; GET-INTERNAL-REAL-TIME is coarser than the profiler's clock
+           (assert (<= 0 wall (+ elapsed-ns 50000000)))
+           (let ((last (gethash thread last-times)))
+             (when last
+               (assert (<= (car last) wall))
+               (assert (<= (cdr last) cpu))))
+           (setf (gethash thread last-times) (cons wall cpu))
+           (incf n)))
+       sb-sprof::*samples*)
+      (assert (plusp n))
+      (assert (zerop (sb-sprof::samples-untimed-count sb-sprof::*samples*)))
+      #+sb-thread
+      (assert (find "spinner" (loop for thread being the hash-keys of last-times
+                                    collect (sb-thread:thread-name thread))
+                    :test #'equal))
+      (let ((json (with-output-to-string (s)
+                    (sb-sprof:export-to-firefox-profiler-json s))))
+        (assert (char= (char json 0) #\{))
+        (assert (char= (char json (1- (length json))) #\})))))
+  ;; Other modes don't record timing unless asked to
+  (let ((*standard-output* (make-broadcast-stream)))
+    (sb-sprof:with-profiling (:mode :cpu :reset t)
+      (spin 0.1))
+    (sb-sprof::ensure-sample-data sb-sprof::*samples*)
+    (sb-sprof:map-traces (lambda (thread trace)
+                           (declare (ignore thread))
+                           (assert (null (sb-sprof:trace-wall-time trace))))
+                         sb-sprof::*samples*)))
+
 (defun run-tests ()
   (proclaim '(sb-ext:muffle-conditions style-warning))
   (sb-sprof:with-profiling (:max-samples *sprof-loop-test-max-samples*
@@ -41,4 +98,5 @@
       (sb-thread:signal-semaphore sem)
       ;; Join because when run by run-tests.sh, it's an error to have random leftover threads
       (sb-thread:join-thread some-thread)))
+  (test-timing)
   t)
