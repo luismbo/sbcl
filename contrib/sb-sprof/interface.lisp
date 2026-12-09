@@ -230,7 +230,7 @@ The following keyword args are recognized:
                                                sb-unix:sigprof)))))))
           nil))
      #-sb-thread
-     (schedule-timer (setf *timer* (make-timer (lambda () (unix-kill 0 sb-unix:sigprof))
+     (schedule-timer (setf *timer* (make-timer (lambda () (sb-unix:raise sb-unix:sigprof))
                                                :name "SPROF timer"))
                      sample-interval :repeat-interval sample-interval)))
   (setq *profiling* mode))
