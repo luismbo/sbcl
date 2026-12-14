@@ -65,6 +65,54 @@
   ;; It can be interrupted even inside pseudo-atomic now.
   (disassemble #'consalot :stream *error-output*))
 
+(defvar *alloc-sink*)
+(declaim (notinline alloc-lists alloc-vectors alloc-outer))
+(defun alloc-lists ()
+  (dotimes (i 1000) (setf *alloc-sink* (list i i i i))))
+(defun alloc-vectors ()
+  (dotimes (i 100) (setf *alloc-sink* (make-array 100))))
+(defun alloc-outer (function)
+  (funcall function)
+  (setf *alloc-sink* nil)) ; so that the above isn't a tail call
+(compile 'alloc-lists)
+(compile 'alloc-vectors)
+(compile 'alloc-outer)
+;;; Return a list of the names of the functions in each trace,
+;;; innermost first, from profiling allocation in FUNCTION.
+(defun alloc-traces (function)
+  (sb-sprof:with-profiling (:mode :alloc :reset t :max-samples 1000)
+    (loop repeat 2000 do (alloc-outer function)))
+  ;; This collects the samples
+  (sb-sprof:report :type :flat :stream (make-broadcast-stream))
+  (let ((traces '()))
+    (sb-sprof:map-traces
+     (lambda (thread trace)
+       (declare (ignore thread))
+       (let ((names '()))
+         ;; The outermost frame comes first
+         (sb-sprof::map-trace-pc-locs
+          (lambda (info pc-or-offset)
+            (declare (ignore pc-or-offset))
+            (push (if (typep info 'sb-di:debug-fun)
+                      (sb-di:debug-fun-name info)
+                      info)
+                  names))
+          trace)
+         (push names traces)))
+     sb-sprof::*samples*)
+    (sb-sprof:reset)
+    traces))
+;;; The function that allocates used to be missing on arm64. It still is on
+;;; x86, whose assembly routines push registers before they make a frame.
+(with-test (:name (:sprof :alloc :innermost-frames)
+            :skipped-on (not (or :x86-64 :arm64)))
+  (assert (some (lambda (names) (search '(alloc-lists alloc-outer) names))
+                (alloc-traces 'alloc-lists)))
+  ;; On arm64, an assembly routine that allocates vectors
+  ;; is the first of the two frames that are recorded.
+  (assert (some (lambda (names) (member 'alloc-vectors names))
+                (alloc-traces 'alloc-vectors))))
+
 (load "../contrib/sb-sprof/test.lisp")
 
 (with-test (:name :sprof)

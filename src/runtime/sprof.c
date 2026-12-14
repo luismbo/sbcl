@@ -436,10 +436,10 @@ static int gather_trace_from_frame(struct thread* thread, uword_t* fp,
         name = debug_function_name_from_pc((struct code *)info.code,
                                            (void*)((uword_t)info.code + info.pc));
         if (name) {
-            STORE_PC(*trace, 0, (uword_t)info.code + info.pc);
+            STORE_PC(*trace, len, (uword_t)info.code + info.pc);
             ++len;
             if (lisp_frame_previous(thread, &info) && info.code) {
-                STORE_PC(*trace, 0, (uword_t)info.code + info.pc);
+                STORE_PC(*trace, len, (uword_t)info.code + info.pc);
                 ++len;
             }
         }
