@@ -500,33 +500,58 @@ int sb_sprof_trace_ct_max;
 /* this could get false msan positives because Lisp don't mark stack words as clean
    so anything may appear as unwritten from C depending on whether any C code
    ever marked them. So it was basically down to luck whether this worked or not */
-static int NO_SANITIZE_MEMORY
-collect_backtrace(struct thread* th, int contextp, void* context_or_fp)
+/// Claim one of the MAX-SAMPLES samples. Return false if none is left.
+static bool reserve_sample(void)
 {
     int oldcount = __sync_fetch_and_add(&sb_sprof_trace_ct, 1);
     if (oldcount >= sb_sprof_trace_ct_max) {
         __sync_fetch_and_sub(&sb_sprof_trace_ct, 1);
-        return -1; // sample limit exceeded
+        return 0;
     }
+    return 1;
+}
+
+/// Give back a sample claimed with reserve_sample() that wasn't stored,
+/// so that MAX-SAMPLES counts only samples that were.
+static void release_sample(void)
+{
+    __sync_fetch_and_sub(&sb_sprof_trace_ct, 1);
+}
+
+static int store_trace(struct thread* th, struct trace* trace, int len);
+
+static int NO_SANITIZE_MEMORY
+collect_backtrace(struct thread* th, int contextp, void* context_or_fp)
+{
+    if (!reserve_sample()) return -1; // sample limit exceeded
     struct trace trace;
     int len;
     if (contextp)
         len = gather_trace_from_context(th, context_or_fp, &trace, TRACE_BUFFER_LEN);
     else
         len = gather_trace_from_frame(th, context_or_fp, &trace, TRACE_BUFFER_LEN);
-    if (len < 1) return len;
+    int result = len < 1 ? 0 : store_trace(th, &trace, len);
+    if (result != 1) release_sample();
+    return result;
+}
+
+/// Record the 'len' locations gathered into 'trace' in th's profiling data.
+/// Return 1 on success, 0 if the sample had to be dropped, and -2 if th's
+/// data were locked, in which case the caller does not own the lock.
+static int store_trace(struct thread* th, struct trace* trace, int len)
+{
     if (len > MAX_RECORDED_TRACE_LEN) {
         // change excessively long trace to "hot_end ... elision_marker ... cold_end"
         int midpoint = MAX_RECORDED_TRACE_LEN/2;
         int suffix = midpoint-1;
-        STORE_PC(trace, midpoint, (uword_t)-1);
-        memmove(&trace.locs[midpoint+1], &trace.locs[len-suffix], N_WORD_BYTES*suffix);
+        STORE_PC(*trace, midpoint, (uword_t)-1);
+        memmove(&trace->locs[midpoint+1], &trace->locs[len-suffix], N_WORD_BYTES*suffix);
         len = MAX_RECORDED_TRACE_LEN;
     }
     // Hash before trying to insert so that potentially the conversion of unstable
     // PCs to stable PCs can be skipped, if there is a hash match.
-    uword_t hash = compute_hash(trace.locs, len);
-    store_trace_header(&trace, hash, len);
+    uword_t hash = compute_hash(trace->locs, len);
+    store_trace_header(trace, hash, len);
 
     // Try to acquire the lock
     if (__sync_val_compare_and_swap(&SPROF_LOCK(th), 0, LOCKED_BY_SELF)!=0)
@@ -535,11 +560,11 @@ collect_backtrace(struct thread* th, int contextp, void* context_or_fp)
     struct sprof_data* data = (void*)th->sprof_data;
     if (!data) data = initialize_sprof_data(th);
     uint32_t* pcount;
-    if ((pcount = hash_get(data, &trace, hash)) == NULL) {
-        if (stabilize(&trace)) { // changed ?
-            hash = compute_hash(trace.locs, len); // revise the hash
-            store_trace_header(&trace, hash, len);
-            pcount = hash_get(data, &trace, hash);
+    if ((pcount = hash_get(data, trace, hash)) == NULL) {
+        if (stabilize(trace)) { // changed ?
+            hash = compute_hash(trace->locs, len); // revise the hash
+            store_trace_header(trace, hash, len);
+            pcount = hash_get(data, trace, hash);
         }
         if (!pcount) { // still not found, insert it
             uint32_t n_elements = TRACE_PREFIX_ELEMENTS + len;
@@ -556,7 +581,7 @@ collect_backtrace(struct thread* th, int contextp, void* context_or_fp)
                 data = enlarge_buffer(data, 2*capacity);
                 th->sprof_data = (lispobj)data;
             }
-            pcount = hash_insert(data, &trace, hash);
+            pcount = hash_insert(data, trace, hash);
         }
     }
     ++*pcount;
