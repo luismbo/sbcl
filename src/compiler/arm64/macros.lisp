@@ -191,8 +191,15 @@
 ;;; surround a call to ALLOCATION anyway), and to indicate that the
 ;;; P-A FLAG-TN is also acceptable here.
 
+;;; If RETURN-PC is given, it holds the address that the assembly routine
+;;; being emitted returns to. The routine has no frame, so make one around the
+;;; call for backtraces from C to find the function that called the routine.
 #+generational
-(defun allocation-tramp (type alloc-tn size back-label systemp)
+(defun allocation-tramp (type alloc-tn size back-label systemp return-pc)
+  (when return-pc
+    (inst stp cfp-tn return-pc (@ csp-tn))
+    (inst mov cfp-tn csp-tn)
+    (inst add csp-tn csp-tn (* 2 n-word-bytes)))
   (if (integerp size)
       (load-immediate-word tmp-tn size)
       (inst mov tmp-tn size))
@@ -200,6 +207,9 @@
                          (if (eq type 'list) 'sys-list-alloc-tramp 'sys-alloc-tramp)
                          (if (eq type 'list) 'list-alloc-tramp 'alloc-tramp))))
     (invoke-asm-routine asm-routine alloc-tn))
+  (when return-pc
+    (inst mov csp-tn cfp-tn)
+    (loadw cfp-tn csp-tn))
   (inst b back-label))
 
 ;;; Leaves the untagged pointer in TMP-TN,
@@ -208,6 +218,7 @@
                    &key flag-tn
                         stack-allocate-p
                         overflow
+                        return-pc
                         (systemp (system-tlab-p type (sb-c::vop-node sb-assem::*current-vop*))))
   (declare (ignorable type))
   ;; Normal allocation to the heap.
@@ -252,7 +263,8 @@
                                 result-tn
                                 size
                                 BACK-FROM-ALLOC
-                                systemp))))))
+                                systemp
+                                return-pc))))))
 
 (defmacro with-fixed-allocation ((result-tn flag-tn type-code size
                                             &key (lowtag other-pointer-lowtag)

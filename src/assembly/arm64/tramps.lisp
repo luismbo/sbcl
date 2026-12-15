@@ -52,8 +52,13 @@
                       (map-pairs stp nsp-tn 0 nl-registers :pre-index -80)
                       (inst mov nl0 tmp-tn) ;; size
                       (progn ,@process-args)
+                      ;; Create a new frame and make it the current one, as
+                      ;; call_into_c() does, so that backtraces from C start
+                      ;; with the function that is allocating.
+                      (inst stp cfp-tn lr-tn (@ csp-tn))
+                      (inst add nl3 csp-tn (* 2 n-word-bytes))
                       #+sb-thread
-                      (inst stp cfp-tn csp-tn (@ thread-tn (* thread-control-frame-pointer-slot n-word-bytes)))
+                      (inst stp csp-tn nl3 (@ thread-tn (* thread-control-frame-pointer-slot n-word-bytes)))
                       #-sb-thread
                       (progn
                         ;; Each of these loads of a fixup loads the address of a linkage table entry,
@@ -67,17 +72,15 @@
                         ;; into this assembly code in the manner of the system's dynamic loader.
                         (load-inline-constant nl2 '(:fixup "current_control_frame_pointer" :foreign-dataref))
                         (inst ldr nl2 (@ nl2)) ; now load the address of the C variable
-                        (inst str cfp-tn (@ nl2))
+                        (inst str csp-tn (@ nl2))
                         (load-inline-constant nl2 '(:fixup "current_control_stack_pointer" :foreign-dataref))
                         (inst ldr nl2 (@ nl2)) ; "
-                        (inst str csp-tn (@ nl2))
+                        (inst str nl3 (@ nl2))
                         (load-inline-constant nl2 '(:fixup "foreign_function_call_active" :foreign-dataref))
                         (inst ldr nl2 (@ nl2)) ; "
                         ;; storing NULL ensures at least 1 set bit somewhere in the low 4 bytes
                         (inst str (32-bit-reg null-tn) (@ nl2))) ; (alien variable is 4 bytes, not 8)
-                      ;; Create a new frame
                       (inst add csp-tn csp-tn (+ 32 80))
-                      (inst stp cfp-tn lr-tn (@ csp-tn -112))
 
                       (map-pairs stp csp-tn -80 lisp-registers)
                       (map-pairs stp nsp-tn 0 float-registers :pre-index -512 :delta 32)

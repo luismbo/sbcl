@@ -32,7 +32,8 @@
                   (inst and ndescr ndescr (bic-mask lowtag-mask)) ; double-word align
                   (move lra-save lr) ;; The call to alloc_tramp will overwrite LR
                   (allocation nil ndescr other-pointer-lowtag result
-                              :flag-tn pa-flag :systemp ,sys)
+                              :flag-tn pa-flag :systemp ,sys
+                              :return-pc lra-save)
 
                   (move lr lra-save)
                   (inst lsr ndescr type n-fixnum-tag-bits)
