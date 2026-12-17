@@ -158,6 +158,30 @@ its CPU usage, call tree, flame graph and stack chart.
 (sb-sprof:export-to-firefox-profiler-json "/tmp/profile.json")
 @end example
 
+@strong{Markers}
+
+Samples don't tell when something began and ended, and none are taken
+during garbage collection, which stops every thread. So profiling also
+records @emph{markers}, named time intervals:
+
+@itemize
+@item garbage collections;
+
+@item code in @code{sb-sprof:with-marker} forms.
+@end itemize
+
+The Firefox Profiler shows them in its marker chart and marker table,
+and, with "Show user timing" selected, shows all but garbage
+collections above the stacks of its stack chart. @code{sb-sprof:map-markers}
+gives access to them.
+
+@example
+(sb-sprof:with-profiling (:mode :time)
+  (sb-sprof:with-marker ("warm up")
+    (cpu-test 20))
+  (cpu-test 26))
+@end example
+
 @strong{Macros}
 
 @anchor{Macro sb-sprof with-profiling}
@@ -225,6 +249,22 @@ repeatedly evaluate @code{body}.
 @deffn{Macro} sb-sprof:with-sampling (&optional (on t)) &body body
 Evaluate @code{body} with statistical sampling turned on or off in the current thread.
 @end deffn
+@anchor{Macro sb-sprof with-marker}
+@ffindex @sortas{with-marker sb-sprof} with-marker [sb-sprof]
+@deffn{Macro} sb-sprof:with-marker (name) &body body
+Evaluate @code{body}, and record how long that took, as a marker named @code{name}.
+
+@code{name} is evaluated, and can be any object. Markers are recorded only in
+threads that are being profiled; otherwise, just @code{body} is evaluated. See
+@code{map-markers}.
+
+@example
+(sb-sprof:with-marker ("load config")
+  (load-config))
+@end example
+
+EXPERIMENTAL: Interface subject to change.
+@end deffn
 @strong{Functions}
 
 @anchor{Function sb-sprof map-traces}
@@ -278,6 +318,37 @@ Extract and return program counter from @code{info} and @code{pc-or-offset}.
 
 Can be applied to the arguments passed by @code{map-trace-pc-locs} and
 @code{map-all-pc-locs}.
+
+EXPERIMENTAL: Interface subject to change.
+@end deffn
+@anchor{Function sb-sprof map-markers}
+@ffindex @sortas{map-markers sb-sprof} map-markers [sb-sprof]
+@deffn{Function} sb-sprof:map-markers function &optional (samples sb-sprof::*samples*)
+Call @code{function} on each marker recorded in the last profiling run.
+
+Unlike samples, markers say exactly when something began and ended. The
+signature of @code{function} must be compatible with (kind thread name start
+end data), where
+
+@itemize
+@item @code{kind} is @code{:gc} for a garbage collection, or @code{:user} for a @code{with-marker} form;
+
+@item @code{thread} is the @code{sb-thread:thread} instance that it happened in. A garbage
+  collection also stops the other threads;
+
+@item @code{name} is @code{with-marker}'s name, or "GC";
+
+@item @code{start} and @code{end} are wallclock times in nanoseconds, comparable to those
+  that @code{trace-wall-time} returns. @code{end} is @code{nil} if it was not over when
+  profiling stopped;
+
+@item @code{data} is a property list. For @code{:gc}, it has the @code{:generation} whose
+  collection was requested, and the heap's @code{:usage-before} and
+  @code{:usage-after}, in bytes.
+@end itemize
+
+Markers are visited in the order in which they began. Calling this stops
+profiling.
 
 EXPERIMENTAL: Interface subject to change.
 @end deffn

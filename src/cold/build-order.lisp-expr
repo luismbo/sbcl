@@ -567,6 +567,7 @@
  ("src/code/error-error" :not-host) ; needs WITH-STANDARD-IO-SYNTAX macro
  ;; defines SB-DI:DO-DEBUG-FUN-BLOCKS, needed by target-disassem.lisp
  ("src/code/debug-int" :not-host)
+ ("src/code/markers"           :not-host)
  ("src/code/gc"                :not-host)
  #+system-tlabs ("src/code/arena" :not-host)
 

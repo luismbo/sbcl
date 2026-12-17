@@ -127,21 +127,27 @@ static inline uint64_t sprof_cpu_time_ns(__attribute__((unused)) struct thread* 
 }
 #endif
 
+/// The clock that samples are timed with, for timing anything else that is
+/// to be shown along with them: see src/code/markers.lisp.
+uint64_t sb_sprof_clock_ns(void)
+{
+#ifdef LISP_FEATURE_WIN32
+    if (!sprof_qpc_freq) {
+        LARGE_INTEGER freq;
+        QueryPerformanceFrequency(&freq);
+        sprof_qpc_freq = freq.QuadPart;
+    }
+#endif
+    return sprof_wall_time_ns();
+}
+
 /// Enable or disable per-sample timing. If 'new_epoch' is true, time samples
 /// from now on. It must be false if there are samples yet to be collected,
 /// since those were timed against the current epoch.
 void sb_sprof_set_timeline(int enable, int new_epoch)
 {
-    if (new_epoch || !sb_sprof_epoch_wall_ns) { // there's none yet in a saved core
-#ifdef LISP_FEATURE_WIN32
-        if (!sprof_qpc_freq) {
-            LARGE_INTEGER freq;
-            QueryPerformanceFrequency(&freq);
-            sprof_qpc_freq = freq.QuadPart;
-        }
-#endif
-        sb_sprof_epoch_wall_ns = sprof_wall_time_ns();
-    }
+    if (new_epoch || !sb_sprof_epoch_wall_ns) // there's none yet in a saved core
+        sb_sprof_epoch_wall_ns = sb_sprof_clock_ns();
     sb_sprof_timeline = enable;
 }
 

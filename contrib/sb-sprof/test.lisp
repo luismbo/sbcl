@@ -89,6 +89,79 @@
     ;; The second run's samples come after the whole of the first run
     (assert (> latest 400000000))))
 
+(defun markers ()
+  (let ((markers '()))
+    (sb-sprof:map-markers (lambda (&rest marker) (push marker markers)))
+    (nreverse markers)))
+
+;;; WITH-MARKER forms and GCs are recorded while profiling, on the same
+;;; clock as samples.
+(defun test-markers ()
+  (let ((*standard-output* (make-broadcast-stream)))
+    (sb-sprof:with-marker ("too early") (spin 0.01))
+    (sb-sprof:with-profiling (:mode :time :sample-interval 0.005 :reset t)
+      (sb-sprof:with-marker ("outer")
+        (spin 0.05)
+        (assert (equal (multiple-value-list
+                        (sb-sprof:with-marker ((list :inner 1))
+                          (sb-ext:gc)
+                          (values 1 2)))
+                       '(1 2)))
+        (catch 'out
+          (sb-sprof:with-marker ("thrown out of") (throw 'out nil)))
+        (spin 0.05)))
+    (sb-sprof:with-marker ("too late") (spin 0.01)))
+  (let* ((markers (markers))
+         (user (remove :user markers :key #'first :test-not #'eq))
+         (gcs (remove :gc markers :key #'first :test-not #'eq)))
+    (assert (equal (mapcar #'third user)
+                   '("outer" (:inner 1) "thrown out of")))
+    (assert (apply #'<= (mapcar #'fourth markers)))
+    (destructuring-bind (outer inner thrown) user
+      (assert (eq (second outer) sb-thread:*current-thread*))
+      (assert (<= 0 (fourth outer) (fourth inner) (fifth inner)
+                  (fourth thrown) (fifth thrown) (fifth outer)))
+      (assert (>= (- (fifth outer) (fourth outer)) 90000000))
+      ;; Our own GC
+      (let ((gc (find-if (lambda (gc)
+                           (<= (fourth inner) (fourth gc) (fifth gc) (fifth inner)))
+                         gcs)))
+        (assert gc)
+        (assert (equal (third gc) "GC"))
+        (assert (plusp (getf (sixth gc) :usage-before)))
+        (assert (plusp (getf (sixth gc) :usage-after))))
+      ;; Samples fall within it
+      (let ((n 0))
+        (sb-sprof:map-traces
+         (lambda (thread trace)
+           (when (and (eq thread sb-thread:*current-thread*)
+                      (<= (fourth outer) (sb-sprof:trace-wall-time trace)
+                          (fifth outer)))
+             (incf n)))
+         sb-sprof::*samples*)
+        (assert (plusp n))))
+    (let ((json (with-output-to-string (s)
+                  (sb-sprof:export-to-firefox-profiler-json s))))
+      (assert (search "thrown out of" json))
+      (assert (search "\"UserTiming\"" json))
+      (assert (not (search "too late" json)))))
+  (sb-sprof:reset)
+  (assert (null (markers))))
+
+;;; A marker that isn't over when profiling stops has no end.
+(defun test-unfinished-marker ()
+  (let ((*standard-output* (make-broadcast-stream)))
+    (sb-sprof:reset)
+    (sb-sprof:start-profiling :mode :time)
+    (sb-sprof:with-marker ("unfinished")
+      (spin 0.02)
+      (sb-sprof:stop-profiling)))
+  (let ((marker (find "unfinished" (markers) :key #'third :test #'equal)))
+    (assert marker)
+    (assert (null (fifth marker))))
+  (sb-sprof:export-to-firefox-profiler-json (make-broadcast-stream))
+  (sb-sprof:reset))
+
 (defun run-tests ()
   (proclaim '(sb-ext:muffle-conditions style-warning))
   (sb-sprof:with-profiling (:max-samples *sprof-loop-test-max-samples*
@@ -122,4 +195,6 @@
       (sb-thread:join-thread some-thread)))
   (test-timing)
   (test-timing-across-runs)
+  (test-markers)
+  (test-unfinished-marker)
   t)

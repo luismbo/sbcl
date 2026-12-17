@@ -28,6 +28,10 @@
   ;; Number of samples that lack timing data despite TIMELINE
   ;; because a thread's timing buffer could not grow.
   (untimed-count   0                    :type sb-int:index)
+  ;; Lists of arguments for MAP-MARKERS's function
+  (markers         nil                  :type list)
+  ;; What SB-IMPL::MARKER-CLOCK returned when profiling was stopped
+  (stop-clock      nil                  :type (or null unsigned-byte))
   ;; Metadata
   (timeline        nil                  :type boolean)
   ;; Unix time in milliseconds that corresponds to a TRACE-WALL-TIME of 0

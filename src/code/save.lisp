@@ -385,7 +385,10 @@ sufficiently motivated to do lengthy fixes."
             (finalizer-thread-stop))))
     (when error (error error))
     #+allocator-metrics (setq sb-thread::*allocator-metrics* nil)
-    (setq sb-thread::*sprof-data* nil))
+    (setq sb-thread::*sprof-data* nil
+          *record-markers* nil
+          *markers* nil
+          *marker-count* 0))
   (tune-image-for-dump)
   (float-deinit)
   (profile-deinit)

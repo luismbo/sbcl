@@ -427,7 +427,8 @@
                   (samples-unique-trace-count samples)
                   (samples-sampled-threads samples)
                   (samples-untimed-count samples))
-          (convert-raw-data))))
+          (convert-raw-data))
+    (collect-markers samples)))
 
 ;;; Return a CALL-GRAPH structure for the current contents of
 ;;; *SAMPLES*.  The result contain a list of nodes sorted by self-time
