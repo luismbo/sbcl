@@ -71,18 +71,20 @@ debug_function_name_from_pc (struct code* code, void *pc)
 {
     struct compiled_debug_info *di;
 
+    if (pc >= (void*)asm_routines_start && pc < (void*)asm_routines_end) {
+        lispobj table = code->debug_info;
+#ifdef LISP_FEATURE_DARWIN_JIT
+        // It's wrapped in a cons. See %ASM-ROUTINE-TABLE
+        if (listp(table)) table = CONS(table)->car;
+#endif
+        return instancep(table)
+            ? asm_routine_name(pc, (struct hash_table *)native_pointer(table)) : 0;
+    }
+
     if (instancep(code->debug_info))
         di = (void*)native_pointer(code->debug_info);
     else
         return (lispobj)NULL;
-
-    if (pc >= (void*)asm_routines_start && pc < (void*)asm_routines_end) {
-#ifdef LISP_FEATURE_DARWIN_JIT
-        return asm_routine_name(pc, (struct hash_table *)(CONS(code->debug_info)->car));
-#else
-        return asm_routine_name(pc, (struct hash_table *)di);
-#endif
-    }
 
     uword_t offset = (char*)pc - code_text_start(code);
 
