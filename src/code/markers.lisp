@@ -12,10 +12,10 @@
 (in-package "SB-IMPL")
 
 ;;; A statistical profiler can't tell when something began and ended, and
-;;; it takes no samples during GC. Markers fill that gap. SUB-GC and
-;;; SB-SPROF:WITH-MARKER record them, SB-SPROF turns that on and collects
-;;; them. They are here, and not in SB-SPROF, since GC can't depend on a
-;;; contrib.
+;;; it takes no samples during GC. Markers fill that gap. SUB-GC, TRACE
+;;; and SB-SPROF:WITH-MARKER record them, SB-SPROF turns that on and
+;;; collects them. They are here, and not in SB-SPROF, since the first two
+;;; can't depend on a contrib.
 
 ;;; If non-NIL, record markers, up to this many. GCs don't count, since
 ;;; leaving them out makes samples misleading, and they are few.
@@ -35,7 +35,7 @@
                    (:copier nil))
   ;; The thread that it happened in. For a GC, the one that ran it.
   (thread nil :read-only t)
-  (kind nil :type (member :gc :user) :read-only t)
+  (kind nil :type (member :gc :trace :user) :read-only t)
   ;; Any object. It is for whoever reads the marker to print it.
   (name nil :read-only t)
   ;; Times as returned by MARKER-CLOCK. END is NIL until it's over.

@@ -152,6 +152,51 @@
           sb-sprof-test::*sprof-loop-test-max-samples* 100)
     (sb-sprof-test:run-tests)))
 
+;;; Calls to traced functions are recorded, even if not reported.
+(defun traced-inner (n) (if (= n 2) (throw 'traced-out nil) n))
+(defun traced-outer ()
+  (dotimes (i 4) (catch 'traced-out (traced-inner i))))
+(declaim (notinline traced-inner traced-outer))
+(compile 'traced-inner)
+(compile 'traced-outer)
+(defun trace-markers ()
+  (let ((markers '()))
+    (sb-sprof:with-profiling (:mode #-win32 :cpu #+win32 :time :reset t)
+      (traced-outer))
+    (sb-sprof:map-markers
+     (lambda (kind thread name start end data)
+       (when (eq kind :trace)
+         (assert (eq thread sb-thread:*current-thread*))
+         (assert (<= start end))
+         (push (cons name data) markers))))
+    (nreverse markers)))
+(with-test (:name (:sprof :trace :markers))
+  (dolist (encapsulate '(t #-interpreter nil))
+    (unwind-protect
+         (progn
+           (eval `(trace :report nil :encapsulate ,encapsulate
+                         traced-outer traced-inner))
+           (let ((markers (trace-markers)))
+             (assert (equal (mapcar #'car markers)
+                            '(traced-outer traced-inner traced-inner
+                              traced-inner traced-inner)))
+             (assert (equal (mapcar #'cdr markers)
+                            '(nil nil nil (:non-local-exit t) nil)))))
+      (untrace)))
+  ;; Only the calls that satisfy a condition
+  (unwind-protect
+       (progn
+         (trace traced-inner :report nil :condition (= (sb-debug:arg 0) 1))
+         (assert (equal (trace-markers) '((traced-inner)))))
+    (untrace))
+  ;; With a report
+  (unwind-protect
+       (let ((*trace-output* (make-broadcast-stream)))
+         (trace traced-inner)
+         (assert (= (length (trace-markers)) 4)))
+    (untrace))
+  (assert (null (trace-markers))))
+
 ;;; This test _nearly_ always failed without the corresponding fix to target-thread.
 ;;; It doesn't definitely fail, but it's better than the 1-in-100 failure rate that
 ;;; arena.impure had. And amusingly it fails less often under parallel-exec
