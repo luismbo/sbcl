@@ -5,6 +5,7 @@
   :serial t
   :components ((:file "package")
                (:file "record")
+               (:file "markers")
                (:file "call-counting")
                (:file "graph")
                (:file "firefox")

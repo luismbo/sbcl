@@ -45,6 +45,7 @@
   (root-node (make-fp-node :name "<root>" :id 0))
   (nodes nil)
   (samples nil)
+  (markers nil)
   (func-counter 0)
   (name->func (make-hash-table :test 'equal))
   (funcs nil))
@@ -141,11 +142,15 @@
 (defun collect-firefox-profiler-data (samples)
   (let ((threads (make-hash-table))
         (skipped 0))
-    (dolist (thread (mapcar #'first (samples-sampled-threads samples)))
-      (let ((fp-thread (make-fp-thread :thread thread)))
-        (setf (gethash thread threads) fp-thread)
-        (setf (fp-node-func (fp-thread-root-node fp-thread))
-              (make-fp-func :id 0 :name "<root>" :kind :foreign))))
+    (dolist (thread (append (mapcar #'first (samples-sampled-threads samples))
+                            ;; These may not have been sampled
+                            (loop for (kind thread) in (samples-markers samples)
+                                  unless (eq kind :gc) collect thread)))
+      (unless (gethash thread threads)
+        (let ((fp-thread (make-fp-thread :thread thread)))
+          (setf (gethash thread threads) fp-thread)
+          (setf (fp-node-func (fp-thread-root-node fp-thread))
+                (make-fp-func :id 0 :name "<root>" :kind :foreign)))))
     (map-traces
      (lambda (thread trace)
        (let ((wall-ns (trace-wall-time trace))
@@ -168,11 +173,14 @@
                 (setq time-ms (+ (second previous) 1d-6)))
               (push (list node time-ms cpu-ns) (fp-thread-samples fp)))))))
      samples)
+    (loop for fp being the hash-values of threads
+          do (setf (fp-thread-samples fp) (nreverse (fp-thread-samples fp))))
+    (assign-fp-markers (samples-markers samples) threads)
     (values (loop for fp being the hash-values of threads
                   do (setf (fp-thread-samples fp)
                            ;; Convert absolute CPU times into deltas
                            (loop for previous-cpu = nil then cpu
-                                 for (node time cpu) in (nreverse (fp-thread-samples fp))
+                                 for (node time cpu) in (add-gc-samples fp)
                                  collect (list node time
                                                (and cpu previous-cpu (- cpu previous-cpu)))))
                      (setf (fp-thread-funcs fp)
@@ -183,6 +191,62 @@
                                  (nreverse (fp-thread-nodes fp))))
                   collect fp)
             skipped)))
+
+;;; Give each of THREADS, a table of FP-THREADs, those of MARKERS to show
+;;; in it. The Firefox Profiler's marker views show the selected thread
+;;; only, and a GC stops them all, so it goes in every thread that seems to
+;;; have been alive.
+(defun assign-fp-markers (markers threads)
+  (let ((lifetimes ; from the first to the last sample of each thread
+          (loop for fp being the hash-values of threads
+                for samples = (fp-thread-samples fp)
+                collect (list fp
+                              (second (first samples))
+                              (second (first (last samples)))))))
+    (dolist (marker markers)
+      (destructuring-bind (kind thread name start end data) marker
+        (declare (ignore name data))
+        (if (eq kind :gc)
+            (let ((start-ms (/ start 1000000d0))
+                  (end-ms (/ (or end start) 1000000d0))
+                  (found nil))
+              (loop for (fp first-ms last-ms) in lifetimes
+                    when (or (eq (fp-thread-thread fp) thread)
+                             (and first-ms
+                                  (<= first-ms end-ms)
+                                  (<= start-ms last-ms)))
+                      do (push marker (fp-thread-markers fp))
+                         (setq found t))
+              (unless found
+                (loop for fp being the hash-values of threads
+                      do (push marker (fp-thread-markers fp)))))
+            (push marker (fp-thread-markers (gethash thread threads)))))))
+  (loop for fp being the hash-values of threads
+        do (setf (fp-thread-markers fp) (nreverse (fp-thread-markers fp)))))
+
+;;; Return FP's samples along with one without a stack where each GC began.
+;;; There are no samples during GC, and the Firefox Profiler takes a sample
+;;; to last until the next one, so whatever was running before the GC would
+;;; seem to last as long as it did.
+(defun add-gc-samples (fp)
+  (let ((starts (loop for (kind nil nil start) in (fp-thread-markers fp)
+                      when (eq kind :gc) collect (/ start 1000000d0)))
+        (result '()))
+    (dolist (sample (fp-thread-samples fp) (nreverse result))
+      (loop while (and starts (< (first starts) (second sample)))
+            do (let ((start (pop starts))
+                     (previous (first result)))
+                 (when (and previous (< (second previous) start))
+                   (destructuring-bind (previous-time previous-cpu) (rest previous)
+                     (push (list nil start
+                                 ;; Leave CPU time used since then to the
+                                 ;; next sample, if this thread ran the GC.
+                                 (and previous-cpu (third sample)
+                                      (min (third sample)
+                                           (+ previous-cpu
+                                              (round (* 1000000 (- start previous-time)))))))
+                           result)))))
+      (push sample result))))
 
 (defvar *json-comma-needed* nil)
 (defvar *json-stream*)
@@ -266,12 +330,105 @@
          (*json-stream* ,stream))
      ,@body))
 
+;;; The Firefox Profiler draws UserTiming markers in the first category's
+;;; color.
+(defglobal *fp-categories* '(("Lisp" "yellow")
+                             ("Foreign" "purple")
+                             ("Idle" "grey")
+                             ("GC" "orange")))
+(defconstant +fp-gc-category+ 3)
+
 (defun emit-fp-func-category (func)
   (json-number
    (ecase (fp-func-kind func)
-     (:idle 0)
-     (:lisp 1)
-     (:foreign 2))))
+     (:lisp 0)
+     (:foreign 1)
+     (:idle 2))))
+
+;;; The schemas of our types of markers. The Firefox Profiler's stack chart
+;;; can show those of type UserTiming above the stacks.
+(defun write-fp-marker-schemas ()
+  (json-array
+    (flet ((schema (name label description table-label display fields)
+             (json-object
+               (json-property "name" (json-string name))
+               (json-property "tooltipLabel" (json-string label))
+               (json-property "chartLabel" (json-string label))
+               (json-property "tableLabel" (json-string table-label))
+               (json-property "description" (json-string description))
+               (json-property "display"
+                 (json-array (mapc #'json-string display)))
+               (json-property "fields"
+                 (json-array
+                   (loop for (key label format) in fields
+                         do (json-object
+                              (json-property "key" (json-string key))
+                              (json-property "label" (json-string label))
+                              (json-property "format" (json-string format)))))))))
+      (schema "GC" "GC"
+              "A garbage collection. All Lisp threads stop, and no samples are taken."
+              "{marker.data.freed} freed by {marker.data.thread}"
+              '("marker-chart" "marker-table" "timeline-overview")
+              '(("generation" "Requested generation" "integer")
+                ("freed" "Freed" "bytes")
+                ("before" "Heap usage before" "bytes")
+                ("after" "Heap usage after" "bytes")
+                ("thread" "Ran in thread" "string")))
+      (schema "UserTiming" "{marker.data.name}"
+              "An SB-SPROF:WITH-MARKER form."
+              "{marker.data.details}"
+              '("marker-chart" "marker-table")
+              '(("name" "Name" "string")
+                ("details" "Details" "string"))))))
+
+(defun write-fp-marker-data (marker)
+  (destructuring-bind (kind thread name start end data) marker
+    (declare (ignore start end))
+    (json-object
+      (ecase kind
+        (:gc
+         (json-property "type" (json-string "GC"))
+         (let ((before (getf data :usage-before))
+               (after (getf data :usage-after)))
+           (when before
+             (json-property "generation" (json-number (getf data :generation)))
+             (json-property "freed" (json-number (max 0 (- before after))))
+             (json-property "before" (json-number before))
+             (json-property "after" (json-number after))))
+         (json-property "thread"
+           (json-string (or (sb-thread:thread-name thread) "unnamed thread"))))
+        (:user
+         (json-property "type" (json-string "UserTiming"))
+         (json-property "entryType" (json-string "measure"))
+         (json-property "name" (json-string (princ-to-string name)))
+         (json-property "details" (json-string "marker")))))))
+
+(defun write-fp-markers (markers register-string)
+  (json-object
+    (json-property "data"
+      (json-array (mapc #'write-fp-marker-data markers)))
+    (json-property "name"
+      (json-array
+        (loop for (nil nil name) in markers
+              do (json-number (funcall register-string (princ-to-string name))))))
+    (json-property "startTime"
+      (json-array
+        (loop for (nil nil nil start) in markers
+              do (json-number (/ start 1000000d0)))))
+    (json-property "endTime"
+      (json-array
+        (loop for (nil nil nil nil end) in markers
+              do (if end (json-number (/ end 1000000d0)) (json-null)))))
+    ;; 1 is an interval, and 2 the start of one whose end is unknown.
+    (json-property "phase"
+      (json-array
+        (loop for (nil nil nil nil end) in markers
+              do (json-number (if end 1 2)))))
+    (json-property "category"
+      (json-array
+        (loop for (kind) in markers
+              do (json-number (if (eq kind :gc) +fp-gc-category+ 0)))))
+    (json-property "length" (json-number (length markers)))))
 
 ;;; This output format follows the schema defined at
 ;;; <https://github.com/firefox-devtools/profiler/blob/main/src/types/profile.js>.
@@ -301,9 +458,7 @@
           (json-property "processType" (json-number 0))
           (json-property "categories"
             (json-array
-              (loop for (name color) in '(("Idle" "grey")
-                                          ("Lisp" "yellow")
-                                          ("Foreign" "purple"))
+              (loop for (name color) in *fp-categories*
                     do (json-object
                          (json-property "name" (json-string name))
                          (json-property "color" (json-string color))
@@ -314,7 +469,7 @@
           (json-property "stackwalk" (json-number 0))
           (json-property "version" (json-number 31))
           (json-property "preprocessedProfileVersion" (json-number 57))
-          (json-property "markerSchema" (json-array))
+          (json-property "markerSchema" (write-fp-marker-schemas))
           (json-property "sampleUnits"
             (json-object
               (json-property "time" (json-string "ms"))
@@ -477,15 +632,9 @@
                                     (json-null))))))
                         (json-property "length"
                           (json-number (length (fp-thread-nodes th))))))
+                    (json-property "showMarkersInTimeline" (json-boolean t))
                     (json-property "markers"
-                      (json-object
-                        (json-property "data" (json-array))
-                        (json-property "name" (json-array))
-                        (json-property "startTime" (json-array))
-                        (json-property "endTime" (json-array))
-                        (json-property "phase" (json-array))
-                        (json-property "category" (json-array))
-                        (json-property "length" (json-number 0))))
+                      (write-fp-markers (fp-thread-markers th) #'register-string))
                     (json-property "samples"
                       (json-object
                         (let ((sample-count (length (fp-thread-samples th))))
@@ -500,7 +649,9 @@
                           (json-property "stack"
                             (json-array
                               (loop for (node . nil) in (fp-thread-samples th)
-                                    do (json-number (fp-node-id node)))))
+                                    do (if node
+                                           (json-number (fp-node-id node))
+                                           (json-null)))))
                           (json-property "eventDelay"
                             (json-array
                               (loop repeat sample-count do (json-null))))

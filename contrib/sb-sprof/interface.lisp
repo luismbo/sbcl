@@ -215,7 +215,9 @@ The following keyword args are recognized:
     (setf *samples* (make-samples mode sample-interval start-time))
     (setf (samples-record-timing *samples*) (and record-timing t))
     (setf trace-limit max-samples trace-count 0)
-    (sb-sprof-set-record-timing (if record-timing 1 0) (if uncollected 0 1)))
+    (sb-sprof-set-record-timing (if record-timing 1 0) (if uncollected 0 1))
+    (unless uncollected
+      (sb-impl::take-markers)))
   (enable-call-counting)
   #+sb-thread (setf sb-thread::*profiled-threads* threads)
   ;; Each existing threads' sprof-enable slot needs to reflect the desired set.
@@ -283,12 +285,14 @@ The following keyword args are recognized:
      (schedule-timer (setf *timer* (make-timer (lambda () (sb-unix:raise sb-unix:sigprof))
                                                :name "SPROF timer"))
                      sample-interval :repeat-interval sample-interval)))
+  (sb-impl::start-recording-markers +max-markers+)
   (setq *profiling* mode))
 
 (defun stop-profiling ()
   "Stop profiling if profiling."
   (let ((profiling *profiling*))
     (when profiling
+      (sb-impl::stop-recording-markers)
       ;; Even with the timers shut down we cannot be sure that there is no
       ;; undelivered sigprof.
       (ecase profiling
@@ -310,7 +314,8 @@ The following keyword args are recognized:
      #+sb-thread (setf sb-thread::*profiled-threads* :all)
      (let ((samples *samples*))
        (aver samples)
-       (setf (samples-trace-count samples) trace-count))
+       (setf (samples-trace-count samples) trace-count
+             (samples-stop-clock samples) (sb-impl::marker-clock)))
      (setf *profiling* nil)))
   (values))
 
@@ -319,5 +324,6 @@ The following keyword args are recognized:
   (stop-profiling)
   (setq *samples* nil)
   (setf trace-count 0)
+  (sb-impl::take-markers)
   (call-with-each-profile-buffer (lambda (x y z w) (declare (ignore x y z w))))
   (values))

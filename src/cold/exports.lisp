@@ -2484,6 +2484,11 @@ is a good idea, but see SB-SYS re. blurring of boundaries.")
            ;; protect from tree shaker so we can test this function
 
            "EXPAND-SYMBOL-CASE"
+           ;; symbols used by sb-sprof
+           "*RECORD-MARKERS*" "BEGIN-MARKER" "END-MARKER"
+           "START-RECORDING-MARKERS" "STOP-RECORDING-MARKERS" "TAKE-MARKERS"
+           "MARKER-CLOCK" "MARKER-DATA" "MARKER-END" "MARKER-KIND"
+           "MARKER-NAME" "MARKER-START" "MARKER-THREAD"
            ;; symbols used by sb-simple-streams
 
            "ANSI-STREAM-CLEAR-INPUT"

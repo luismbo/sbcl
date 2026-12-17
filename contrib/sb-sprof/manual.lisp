@@ -141,14 +141,36 @@
 
       (sb-sprof:export-to-firefox-profiler-json \"/tmp/profile.json\")
 
+  __Markers__
+
+  Samples don't tell when something began and ended, and none are taken
+  during garbage collection, which stops every thread. So profiling also
+  records _markers_, named time intervals:
+
+  - garbage collections;
+
+  - code in SB-SPROF:WITH-MARKER forms.
+
+  The Firefox Profiler shows them in its marker chart and marker table,
+  and, with \"Show user timing\" selected, shows all but garbage
+  collections above the stacks of its stack chart. SB-SPROF:MAP-MARKERS
+  gives access to them.
+
+      (sb-sprof:with-profiling (:mode :time)
+        (sb-sprof:with-marker (\"warm up\")
+          (cpu-test 20))
+        (cpu-test 26))
+
   __Macros__"
   (sb-sprof:with-profiling macro)
   (sb-sprof:with-sampling macro)
+  (sb-sprof:with-marker macro)
   "__Functions__"
   (sb-sprof:map-traces function)
   (sb-sprof:trace-wall-time function)
   (sb-sprof:trace-cpu-time function)
   (sb-sprof:sample-pc function)
+  (sb-sprof:map-markers function)
   (sb-sprof:report function)
   (sb-sprof:reset function)
   (sb-sprof:start-profiling function)

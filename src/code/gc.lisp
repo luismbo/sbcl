@@ -129,7 +129,7 @@ run in any thread.")
          (setf *gc-pending* t)
          nil)
         (t
-         (flet ((perform-gc ()
+         (flet ((perform-gc (marker-start)
                   (declare (sb-c::tlab :system)) ; for *gc-epoch*
                   ;; Called from WITHOUT-GCING and WITHOUT-INTERRUPTS
                   ;; after the world has been stopped, but it's an
@@ -167,13 +167,17 @@ run in any thread.")
                       ;; the current belief is that it is part of the
                       ;; normal order of things and not a bug.
                       (when (plusp freed)
-                        (incf *n-bytes-freed-or-purified* freed))))))
+                        (incf *n-bytes-freed-or-purified* freed)))
+                    (when marker-start
+                      (sb-impl::record-gc-marker marker-start gen
+                                                 old-usage new-usage)))))
            (declare (inline perform-gc))
            ;; Let's make sure we're not interrupted and that none of
            ;; the deadline or deadlock detection stuff triggers.
            (without-interrupts
                (let ((sb-impl::*deadline* nil)
-                     (epoch *gc-epoch*))
+                     (epoch *gc-epoch*)
+                     (marker-start nil))
                  (loop
                   ;; GCing must be done without-gcing to avoid
                   ;; recursive GC... but we can't block on
@@ -187,9 +191,12 @@ run in any thread.")
                     ;; all critical sections.
                     (cond ((try-acquire-gc-lock
                              (unsafe-clear-roots gen)
+                             ;; Stopping the world is part of the pause.
+                             (when sb-impl::*record-markers*
+                               (setq marker-start (sb-impl::marker-clock)))
                              (gc-stop-the-world))
                            ;; Success! GC.
-                           (perform-gc)
+                           (perform-gc marker-start)
                            ;; Return, but leave *gc-pending* as is: we
                            ;; did allocate a tiny bit after GCing.  In
                            ;; theory, this could lead to a long chain

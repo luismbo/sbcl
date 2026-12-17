@@ -11,6 +11,7 @@
    #:map-traces #:trace-wall-time #:trace-cpu-time
    #:export-to-firefox-profiler-json
    #:sample-pc
+   #:with-marker #:map-markers
 
    ;; Call counting
    #:profile-call-counts #:unprofile-call-counts
