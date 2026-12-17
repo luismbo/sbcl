@@ -248,6 +248,11 @@
                            result)))))
       (push sample result))))
 
+(defun fp-marker-name (kind name)
+  (case kind
+    (:trace (string-downcase (format nil "~a" name)))
+    (t (princ-to-string name))))
+
 (defvar *json-comma-needed* nil)
 (defvar *json-stream*)
 
@@ -375,7 +380,7 @@
                 ("after" "Heap usage after" "bytes")
                 ("thread" "Ran in thread" "string")))
       (schema "UserTiming" "{marker.data.name}"
-              "An SB-SPROF:WITH-MARKER form."
+              "A call to a function traced with TRACE, or an SB-SPROF:WITH-MARKER form."
               "{marker.data.details}"
               '("marker-chart" "marker-table")
               '(("name" "Name" "string")
@@ -397,11 +402,15 @@
              (json-property "after" (json-number after))))
          (json-property "thread"
            (json-string (or (sb-thread:thread-name thread) "unnamed thread"))))
-        (:user
+        ((:trace :user)
          (json-property "type" (json-string "UserTiming"))
          (json-property "entryType" (json-string "measure"))
-         (json-property "name" (json-string (princ-to-string name)))
-         (json-property "details" (json-string "marker")))))))
+         (json-property "name" (json-string (fp-marker-name kind name)))
+         (json-property "details"
+           (json-string (cond ((eq kind :user) "marker")
+                              ((getf data :non-local-exit)
+                               "traced call, non-local exit")
+                              (t "traced call")))))))))
 
 (defun write-fp-markers (markers register-string)
   (json-object
@@ -409,8 +418,8 @@
       (json-array (mapc #'write-fp-marker-data markers)))
     (json-property "name"
       (json-array
-        (loop for (nil nil name) in markers
-              do (json-number (funcall register-string (princ-to-string name))))))
+        (loop for (kind nil name) in markers
+              do (json-number (funcall register-string (fp-marker-name kind name))))))
     (json-property "startTime"
       (json-array
         (loop for (nil nil nil start) in markers

@@ -18,9 +18,10 @@ changes in sbcl-2.6.12:
   * enhancement: sb-sprof profiles can be exported with
     SB-SPROF:EXPORT-TO-FIREFOX-PROFILER-JSON for viewing in the Firefox
     Profiler (https://profiler.firefox.com/).
-  * enhancement: sb-sprof records when garbage collections took place, and the
-    time spent in the new macro SB-SPROF:WITH-MARKER. SB-SPROF:MAP-MARKERS
-    visits these markers, and the Firefox Profiler export includes them.
+  * enhancement: sb-sprof records when garbage collections took place, calls
+    to functions traced with TRACE, and the time spent in the new macro
+    SB-SPROF:WITH-MARKER. SB-SPROF:MAP-MARKERS visits these markers, and the
+    Firefox Profiler export includes them.
   * enhancement: sb-sprof works on x86-64 and arm64 Windows, in :TIME mode,
     which is the default there, and :ALLOC mode. Samples include foreign
     frames.

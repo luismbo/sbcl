@@ -273,6 +273,13 @@ at 0.")
              where
              (trace-info-what info)))))
 
+;;; If ENTRY, one of *TRACED-ENTRIES*, has a marker for SB-SPROF, record
+;;; that the call is over.
+(defun end-trace-marker (entry non-local-exit)
+  (let ((marker (cdr entry)))
+    (when (sb-impl::marker-p marker)
+      (sb-impl::end-marker marker (and non-local-exit '(:non-local-exit t))))))
+
 ;;; Discard any invalid cookies on our simulated stack. Encapsulated
 ;;; entries are always valid, since we bind *TRACED-ENTRIES* in the
 ;;; encapsulation.
@@ -283,7 +290,8 @@ at 0.")
                 (or (not cookie)
                     (sb-di:fun-end-cookie-valid-p frame cookie))))
       (return))
-    (pop *traced-entries*)))
+    ;; Breakpoints don't notice non-local exits, so this is late.
+    (end-trace-marker (pop *traced-entries*) t)))
 
 ;;;; hook functions
 
@@ -341,7 +349,14 @@ at 0.")
                   frame hook-args))))
      (lambda (frame cookie)
        (declare (ignore frame))
-       (push (cons cookie conditionp) *traced-entries*)))))
+       ;; Begin the marker here, so that it leaves out the time taken by the
+       ;; report. This is true whenever CONDITIONP is.
+       (push (cons cookie
+                   (and conditionp
+                        (or (and sb-impl::*record-markers*
+                                 (sb-impl::begin-marker :trace (trace-info-what info)))
+                            t)))
+             *traced-entries*)))))
 
 ;;; This prints a representation of the return values delivered.
 ;;; First, this checks to see that cookie is at the top of
@@ -353,11 +368,15 @@ at 0.")
 (defun trace-end-breakpoint-fun (info)
   (lambda (frame bpt-or-nle values cookie)
     (unless (eq cookie (caar *traced-entries*))
-      (setf *traced-entries*
-            (member cookie *traced-entries* :key #'car)))
+      (let ((entries (member cookie *traced-entries* :key #'car)))
+        (loop for tail on *traced-entries*
+              until (eq tail entries)
+              do (end-trace-marker (first tail) t))
+        (setf *traced-entries* entries)))
 
     (let ((entry (pop *traced-entries*))
           (non-local-exit (eq bpt-or-nle :nle)))
+      (end-trace-marker entry non-local-exit)
       (when (and (not (trace-info-untraced info))
                  (or (cdr entry)
                      (let ((cond (trace-info-condition-after info)))

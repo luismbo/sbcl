@@ -1,9 +1,9 @@
-;;;; Markers: GCs and other intervals that aren't sampled.
+;;;; Markers: GCs, traced calls and other intervals that aren't sampled.
 ;;;; They are recorded by src/code/markers.lisp.
 
 (in-package #:sb-sprof)
 
-;;; Markers are small, but code that records them may run all the time.
+;;; Markers are small, but a traced function may be called all the time.
 (defconstant +max-markers+ 100000)
 
 (define-alien-variable ("sb_sprof_epoch_wall_ns" epoch-wall-ns) (unsigned 64))
@@ -55,12 +55,13 @@ Unlike samples, markers say exactly when something began and ended. The
 signature of FUNCTION must be compatible with (kind thread name start
 end data), where
 
-- KIND is :GC for a garbage collection, or :USER for a WITH-MARKER form;
+- KIND is :GC for a garbage collection, :TRACE for a call to a function
+  traced with TRACE, or :USER for a WITH-MARKER form;
 
 - THREAD is the SB-THREAD:THREAD instance that it happened in. A garbage
   collection also stops the other threads;
 
-- NAME is WITH-MARKER's name, or \"GC\";
+- NAME is what was traced, WITH-MARKER's name, or \"GC\";
 
 - START and END are wallclock times in nanoseconds, comparable to those
   that TRACE-WALL-TIME returns. END is NIL if it was not over when
@@ -68,7 +69,8 @@ end data), where
 
 - DATA is a property list. For :GC, it has the :GENERATION whose
   collection was requested, and the heap's :USAGE-BEFORE and
-  :USAGE-AFTER, in bytes.
+  :USAGE-AFTER, in bytes. For :TRACE, :NON-LOCAL-EXIT is true if the call
+  did not return.
 
 Markers are visited in the order in which they began. Calling this stops
 profiling.

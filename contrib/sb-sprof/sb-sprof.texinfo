@@ -167,6 +167,9 @@ records @emph{markers}, named time intervals:
 @itemize
 @item garbage collections;
 
+@item calls to functions traced with @code{trace}, whatever their @code{:report}
+  option. With @code{:report} @code{nil}, they are recorded but not printed;
+
 @item code in @code{sb-sprof:with-marker} forms.
 @end itemize
 
@@ -176,6 +179,8 @@ collections above the stacks of its stack chart. @code{sb-sprof:map-markers}
 gives access to them.
 
 @example
+(trace cpu-test :report nil)
+
 (sb-sprof:with-profiling (:mode :time)
   (sb-sprof:with-marker ("warm up")
     (cpu-test 20))
@@ -331,12 +336,13 @@ signature of @code{function} must be compatible with (kind thread name start
 end data), where
 
 @itemize
-@item @code{kind} is @code{:gc} for a garbage collection, or @code{:user} for a @code{with-marker} form;
+@item @code{kind} is @code{:gc} for a garbage collection, @code{:trace} for a call to a function
+  traced with @code{trace}, or @code{:user} for a @code{with-marker} form;
 
 @item @code{thread} is the @code{sb-thread:thread} instance that it happened in. A garbage
   collection also stops the other threads;
 
-@item @code{name} is @code{with-marker}'s name, or "GC";
+@item @code{name} is what was traced, @code{with-marker}'s name, or "GC";
 
 @item @code{start} and @code{end} are wallclock times in nanoseconds, comparable to those
   that @code{trace-wall-time} returns. @code{end} is @code{nil} if it was not over when
@@ -344,7 +350,8 @@ end data), where
 
 @item @code{data} is a property list. For @code{:gc}, it has the @code{:generation} whose
   collection was requested, and the heap's @code{:usage-before} and
-  @code{:usage-after}, in bytes.
+  @code{:usage-after}, in bytes. For @code{:trace}, @code{:non-local-exit} is true if the call
+  did not return.
 @end itemize
 
 Markers are visited in the order in which they began. Calling this stops

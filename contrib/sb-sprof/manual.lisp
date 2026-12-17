@@ -149,12 +149,17 @@
 
   - garbage collections;
 
+  - calls to functions traced with TRACE, whatever their `:REPORT`
+    option. With `:REPORT` `NIL`, they are recorded but not printed;
+
   - code in SB-SPROF:WITH-MARKER forms.
 
   The Firefox Profiler shows them in its marker chart and marker table,
   and, with \"Show user timing\" selected, shows all but garbage
   collections above the stacks of its stack chart. SB-SPROF:MAP-MARKERS
   gives access to them.
+
+      (trace cpu-test :report nil)
 
       (sb-sprof:with-profiling (:mode :time)
         (sb-sprof:with-marker (\"warm up\")
