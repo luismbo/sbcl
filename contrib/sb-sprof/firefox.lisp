@@ -439,6 +439,61 @@
               do (json-number (if (eq kind :gc) +fp-gc-category+ 0)))))
     (json-property "length" (json-number (length markers)))))
 
+;;; How much of the heap was in use over time: when each sample was taken,
+;;; and when each GC began and ended. A list of (MS . BYTES), in order.
+(defun fp-memory-samples (samples)
+  (let ((points '()))
+    (map-traces (lambda (thread trace)
+                  (declare (ignore thread))
+                  (let ((time (trace-wall-time trace))
+                        (bytes (trace-heap-usage trace)))
+                    (when (and time bytes)
+                      (push (cons time bytes) points))))
+                samples)
+    (loop for (kind nil nil start end data) in (samples-markers samples)
+          when (eq kind :gc)
+            do (let ((before (getf data :usage-before))
+                     (after (getf data :usage-after)))
+                 (when before (push (cons start before) points))
+                 (when (and end after) (push (cons end after) points))))
+    (let ((previous nil))
+      (loop for (time . bytes) in (stable-sort (nreverse points) #'< :key #'car)
+            for ms = (/ time 1000000d0)
+            ;; Times must increase.
+            do (when (and previous (<= ms previous))
+                 (setq ms (+ previous 1d-6)))
+               (setq previous ms)
+            collect (cons ms bytes)))))
+
+;;; The counters of the Firefox Profiler: the heap in use, shown with the
+;;; process's main thread, or if it has no samples, with the first thread.
+(defun write-fp-counters (samples fp-threads)
+  (let ((memory (fp-memory-samples samples))
+        (main (or (position-if (lambda (fp)
+                                 (let ((thread (fp-thread-thread fp)))
+                                   (and thread (sb-thread:main-thread-p thread))))
+                               fp-threads)
+                  0)))
+    (json-array
+      (when (and memory fp-threads)
+        (json-object
+          (json-property "name" (json-string "Memory"))
+          (json-property "category" (json-string "Memory"))
+          (json-property "description"
+            (json-string "Bytes of the heap in use, as SB-KERNEL:DYNAMIC-USAGE tells"))
+          (json-property "pid" (json-string (princ-to-string (unix-getpid))))
+          (json-property "mainThreadIndex" (json-number main))
+          (json-property "samples"
+            (json-object
+              (json-property "time"
+                (json-array (loop for (ms) in memory do (json-number ms))))
+              ;; What changed since the previous sample.
+              (json-property "count"
+                (json-array (loop for previous = 0 then bytes
+                                  for (nil . bytes) in memory
+                                  do (json-number (- bytes previous)))))
+              (json-property "length" (json-number (length memory))))))))))
+
 ;;; This output format follows the schema defined at
 ;;; <https://github.com/firefox-devtools/profiler/blob/main/src/types/profile.js>.
 (defun export-to-firefox-profiler-json-stream (stream &aux (samples *samples*))
@@ -499,6 +554,7 @@
                       (json-property "format" (json-string "string"))
                       (json-property "value" (json-string "value"))))))))))
       (json-property "libs" (json-array))
+      (json-property "counters" (write-fp-counters samples fp-threads))
       ;; TODO: move string->id to abstraction
       (let ((string-id -1)
             (string->id (make-hash-table :test 'equal))

@@ -8,7 +8,7 @@
   (:export
    ;; Recording
    #:start-sampling #:stop-sampling #:with-sampling
-   #:map-traces #:trace-wall-time #:trace-cpu-time
+   #:map-traces #:trace-wall-time #:trace-cpu-time #:trace-heap-usage
    #:export-to-firefox-profiler-json
    #:sample-pc
    #:with-marker #:map-markers

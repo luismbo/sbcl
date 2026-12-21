@@ -14,7 +14,8 @@ changes in sbcl-2.6.12:
     :TIMELINE argument to SB-SPROF:START-PROFILING and
     SB-SPROF:WITH-PROFILING, which defaults to true in :TIME mode. The new
     functions SB-SPROF:TRACE-WALL-TIME and SB-SPROF:TRACE-CPU-TIME return
-    the timing of traces passed by SB-SPROF:MAP-TRACES.
+    the timing of traces passed by SB-SPROF:MAP-TRACES, and
+    SB-SPROF:TRACE-HEAP-USAGE how much of the heap was in use then.
   * enhancement: sb-sprof profiles can be exported with
     SB-SPROF:EXPORT-TO-FIREFOX-PROFILER-JSON for viewing in the Firefox
     Profiler (https://profiler.firefox.com/).

@@ -38,6 +38,7 @@
          (let ((wall (sb-sprof:trace-wall-time trace))
                (cpu (sb-sprof:trace-cpu-time trace)))
            (assert (and wall cpu))
+           (assert (plusp (sb-sprof:trace-heap-usage trace)))
            ;; GET-INTERNAL-REAL-TIME is coarser than the profiler's clock
            (assert (<= 0 wall (+ elapsed-ns 50000000)))
            (let ((last (gethash thread last-times)))
@@ -56,7 +57,9 @@
       (let ((json (with-output-to-string (s)
                     (sb-sprof:export-to-firefox-profiler-json s))))
         (assert (char= (char json 0) #\{))
-        (assert (char= (char json (1- (length json))) #\})))))
+        (assert (char= (char json (1- (length json))) #\}))
+        ;; With the memory in use.
+        (assert (search "\"name\":\"Memory\"" json)))))
   ;; Other modes don't record timing unless asked to. Windows has no :CPU
   ;; mode, but SPIN conses.
   (let ((*standard-output* (make-broadcast-stream)))

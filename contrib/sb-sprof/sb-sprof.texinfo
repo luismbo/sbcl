@@ -281,8 +281,8 @@ The signature of @code{function} must be compatible with (thread trace).
 
 @code{function} is called once for each trace where @code{thread} is the
 @code{sb-thread:thread} instance that was sampled to produce @code{trace}, and @code{trace}
-is an opaque object to be passed to @code{map-trace-pc-locs}, @code{trace-wall-time}
-and @code{trace-cpu-time}.
+is an opaque object to be passed to @code{map-trace-pc-locs}, @code{trace-wall-time},
+@code{trace-cpu-time} and @code{trace-heap-usage}.
 
 Traces of a given thread are visited in the order in which they were
 sampled if profiling was done with @code{:timeline} @code{t}.
@@ -313,6 +313,19 @@ meaningful. @code{trace} is an object as received by the function passed to
 @code{map-traces}.
 
 Timing is recorded only when profiling with @code{:timeline} @code{t}.
+
+EXPERIMENTAL: Interface subject to change.
+@end deffn
+@anchor{Function sb-sprof trace-heap-usage}
+@ffindex @sortas{trace-heap-usage sb-sprof} trace-heap-usage [sb-sprof]
+@deffn{Function} sb-sprof:trace-heap-usage trace
+Return how many bytes of the heap were in use when @code{trace} was sampled,
+as @code{sb-kernel:dynamic-usage} tells, or @code{nil} if no timing was recorded for
+it. That is behind by what threads have allocated since they last got
+more memory to allocate in. @code{trace} is an object as received by the
+function passed to @code{map-traces}.
+
+It is recorded only when profiling with @code{:timeline} @code{t}.
 
 EXPERIMENTAL: Interface subject to change.
 @end deffn
@@ -446,9 +459,10 @@ Maximum number of stack traces to collect. Default is
 
 @item @code{:timeline} @code{<bool>}
 
-If true, record the wallclock time and the thread's CPU time at
-which each sample is taken, and keep each thread's samples in
-chronological order. See @code{trace-wall-time}, @code{trace-cpu-time} and
+If true, record the wallclock time, the thread's CPU time and
+the heap in use at which each sample is taken, and keep each
+thread's samples in chronological order. See @code{trace-wall-time},
+@code{trace-cpu-time}, @code{trace-heap-usage} and
 @code{export-to-firefox-profiler-json}. Defaults to true in @code{:time} mode,
 false otherwise.
 

@@ -63,7 +63,8 @@
 #endif
 #define INITIAL_FREE_POINTER 3
 
-// Timing buffer: stores per-sample wall clock and CPU timestamps.
+// Timing buffer: stores per-sample wall clock and CPU timestamps, and how
+// much of the heap was in use.
 // This is a separate flat array, one entry per sample event,
 // parallel to (but independent of) the deduplicated trace buffer.
 // Each entry records which deduplicated trace it corresponds to.
@@ -71,11 +72,12 @@
 struct timing_entry {
     uint64_t wall_ns;      // monotonic nanoseconds since sb_sprof_epoch_wall_ns
     uint64_t cpu_ns;       // absolute thread CPU time in nanoseconds
+    uint64_t heap_bytes;   // bytes_allocated, as DYNAMIC-USAGE returns it
     uint32_t trace_index;  // element index of the trace in the sprof_data buffer
     uint32_t _pad;
 };
 #define TIMING_INITIAL_CAPACITY 4096
-#define TIMING_MAX_CAPACITY (1024*1024) // 24 MiB max per thread
+#define TIMING_MAX_CAPACITY (1024*1024) // 32 MiB max per thread
 
 struct timing_buffer {
     uint32_t count;
@@ -175,7 +177,7 @@ struct sprof_data {
 
 _Static_assert(sizeof (struct sprof_data) == INITIAL_FREE_POINTER * ELEMENT_SIZE,
               "sprof_data header must be INITIAL_FREE_POINTER elements");
-_Static_assert(sizeof (struct timing_entry) == 24, "Lisp assumes timing_entry layout");
+_Static_assert(sizeof (struct timing_entry) == 32, "Lisp assumes timing_entry layout");
 _Static_assert(sizeof (struct timing_buffer) == 8, "Lisp assumes timing_buffer layout");
 
 // Number of elements that are not part of the locs[] array.
@@ -679,6 +681,9 @@ static void record_timing(struct thread* thread, struct sprof_data* data,
     struct timing_entry *e = &tb->entries[tb->count++];
     e->wall_ns = sprof_wall_time_ns() - sb_sprof_epoch_wall_ns;
     e->cpu_ns = sprof_cpu_time_ns(thread);
+    // A plain read: it is only updated when allocation regions are closed,
+    // so it may be behind by what threads allocated in theirs.
+    e->heap_bytes = bytes_allocated;
     e->trace_index = trace_index;
     e->_pad = 0;
 }

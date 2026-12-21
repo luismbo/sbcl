@@ -15,7 +15,7 @@
 
 ;;; 0 the trace start marker (trace-start . END-INDEX)
 ;;; 1 the current thread, an SB-THREAD:THREAD instance
-;;; 2 NIL, or (WALL-NS . CPU-NS) if the sample was timed
+;;; 2 NIL, or (WALL-NS CPU-NS . HEAP-BYTES) if the sample was timed
 (defconstant +elements-per-trace-start+ 3)
 
 ;;; Encapsulate all the information about a sampling run
@@ -60,8 +60,8 @@ The signature of FUNCTION must be compatible with (thread trace).
 
 FUNCTION is called once for each trace where THREAD is the
 SB-THREAD:THREAD instance that was sampled to produce TRACE, and TRACE
-is an opaque object to be passed to MAP-TRACE-PC-LOCS, TRACE-WALL-TIME
-and TRACE-CPU-TIME.
+is an opaque object to be passed to MAP-TRACE-PC-LOCS, TRACE-WALL-TIME,
+TRACE-CPU-TIME and TRACE-HEAP-USAGE.
 
 Traces of a given thread are visited in the order in which they were
 sampled if profiling was done with :TIMELINE T.
@@ -106,7 +106,21 @@ Timing is recorded only when profiling with :TIMELINE T.
 EXPERIMENTAL: Interface subject to change."
   (destructuring-bind (samples start end) trace
     (declare (ignore end))
-    (cdr (aref samples (+ start 2)))))
+    (cadr (aref samples (+ start 2)))))
+
+(defun trace-heap-usage (trace)
+  "Return how many bytes of the heap were in use when TRACE was sampled,
+as SB-KERNEL:DYNAMIC-USAGE tells, or NIL if no timing was recorded for
+it. That is behind by what threads have allocated since they last got
+more memory to allocate in. TRACE is an object as received by the
+function passed to MAP-TRACES.
+
+It is recorded only when profiling with :TIMELINE T.
+
+EXPERIMENTAL: Interface subject to change."
+  (destructuring-bind (samples start end) trace
+    (declare (ignore end))
+    (cddr (aref samples (+ start 2)))))
 
 ;;; Call FUNCTION on each PC location in TRACE.
 ;;; The signature of FUNCTION must be compatible with (info pc-or-offset).
@@ -271,6 +285,7 @@ EXPERIMENTAL: Interface subject to change."
     (struct timing-entry
             (wall-ns (unsigned 64))
             (cpu-ns (unsigned 64))
+            (heap-bytes (unsigned 64))
             (trace-index (unsigned 32))
             (pad (unsigned 32))))
 
@@ -391,7 +406,7 @@ Returns two values:
 
 (defun extract-timing (timing-sap)
   "Return the timing entries in TIMING-SAP as a vector of
-(trace-index wall-ns . cpu-ns), or NIL if TIMING-SAP is null."
+(trace-index wall-ns cpu-ns . heap-bytes), or NIL if TIMING-SAP is null."
   (unless (zerop (sap-int timing-sap))
     (let* ((buffer (sap-alien timing-sap (* (struct timing-buffer))))
            (entries (sap-alien (sap+ timing-sap (alien-size (struct timing-buffer) :bytes))
@@ -402,7 +417,8 @@ Returns two values:
           (setf (aref result i)
                 (list* (slot entry 'trace-index)
                        (slot entry 'wall-ns)
-                       (slot entry 'cpu-ns))))))))
+                       (slot entry 'cpu-ns)
+                       (slot entry 'heap-bytes))))))))
 
 ;;; Call FUNCTION with each thread's sampled data, and deallocate the data.
 ;;; FUNCTION receives (sap thread memusage timing-sap).

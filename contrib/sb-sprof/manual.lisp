@@ -174,6 +174,7 @@
   (sb-sprof:map-traces function)
   (sb-sprof:trace-wall-time function)
   (sb-sprof:trace-cpu-time function)
+  (sb-sprof:trace-heap-usage function)
   (sb-sprof:sample-pc function)
   (sb-sprof:map-markers function)
   (sb-sprof:report function)
